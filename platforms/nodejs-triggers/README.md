@@ -153,7 +153,12 @@ export default defineConfig({
 					token: process.env.GAME_PUSH_TOKEN,
 				}),
 			},
-			verifier: delegatedIdentityVerifier({serverOrigin, domain: 'game.example.com'}),
+			// the game's identity chain, so its Safe and smart-account users can register too
+			verifier: delegatedIdentityVerifier({
+				serverOrigin,
+				domain: 'game.example.com',
+				identityChain: {chainId: 10, url: process.env.IDENTITY_RPC_URL!},
+			}),
 		},
 	},
 });
@@ -227,6 +232,8 @@ Each app with a verifier is served at `/{app}/...` on the one server, whatever t
 - `POST /{app}/subscriptions/list`.
 
 With `delegatedIdentityVerifier`, the proof is [delegated-identity](https://github.com/wighawag/delegated-identity)'s, the same a client sends to push-notification-server's `/register`, so one identity in the app registers its device there and its triggers here. Each body also carries `{address, domain, keySet, ownershipSignature}`: the wallet's address, the app's domain (a bare host, `localhost:5173` for `http://`, or an origin), the account's public key set (`{signing: {publicKey}, encryption: {publicKey}}`, an Ed25519 signing key and an X25519 encryption key, 0x hex), and the wallet's signature over delegated-identity's publication message authorizing that key set for that origin. The `SIGNATURE` header is the signing key's Ed25519 signature over the request (`signRequest({serverOrigin, method: 'POST', path, body}, keySet.signing.privateKey)`, with `serverOrigin` this service's public origin and `body` the exact bytes sent), which names its key. A request is refused with `401 invalid-proof` and the reason when the header is missing or malformed (delegated-identity 0.1's secp256k1 header included), its timestamp is more than a minute off, the app is not the `domain` of the app whose route it calls (a proof for one app is refused on another's routes), or the proofs do not recover `address` (another account's key set, a header naming a key the key set does not, a proof signed for another app, a request signed for another route or server, a changed body). Each signed request is accepted once: a replay within the minute is refused (`replayed`), so a captured registration cannot undo a later cancel; the service remembers each accepted request until its signature would have expired anyway.
+
+An app whose verifier has an `identityChain` (the game above) also takes accounts with code, a Safe or a smart or post-quantum account, checked with ERC-1271 on that one chain; one without (the greetings demo) takes EOAs only, as before identity chains existed. When the identity chain cannot be read, the route answers `503 verifier-unavailable` rather than `401`, and the client may send the same signed request again. The RPC must allow the verifier's `eth_call` gas (30,000,000 by default), and the cache lifetimes are security parameters, the positive one (10 minutes) being how long a contract account's revoked owner or rotated key can still register: both are described in [`@etherfold/triggers`' README](../../packages/triggers/README.md).
 
 Each app's routes answer CORS for that app's origin (its verifier's `domain`'s) and no other, so the app's pages call its routes straight from the browser and no app's pages can call another's.
 
