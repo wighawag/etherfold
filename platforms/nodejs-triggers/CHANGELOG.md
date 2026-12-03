@@ -1,5 +1,15 @@
 # @etherfold/platform-nodejs-triggers
 
+## 0.3.1
+
+### Patch Changes
+
+- 9363e84: `delegatedIdentityVerifier` takes the app's identity chain (delegated-identity 0.3.1's `verifyAccount`), so an account whose authority is code (a Safe, a 4337, 7702 or frame-transaction account, every post-quantum account) can register: `identityChain: {chainId, url}` (as `parseIdentityChains` returns for a domain) or a `ChainReader`, with `policy` (`'ecdsa-accepted'` default, `'ecdsa-rejected'`), the ERC-1271 call's `gas` (30,000,000 by default), a shared `cache` (`createVerificationCache`, whose lifetimes are security parameters: the positive one, 10 minutes by default, is the off-chain revocation latency for contract accounts), `chainTimeoutMs`, `onChainError` and `fetch`. With it, an account with code is decided by its code alone and an ERC-6492 proof of an undeployed account is checked through its factory call. Without it nothing reads a chain and the verifier behaves exactly as before (EOAs only). A chain that cannot be read answers `503 verifier-unavailable`, never `401`, and the signed request is not spent (a request is also checked fresh again after the chain read, so a slow read cannot carry a replay past its window): `RegistrationVerifier.verify` may refuse with `unavailable: true` (`RefusedProof`). `@etherfold/triggers` re-exports `createVerificationCache`, `parseIdentityChains` and their types, so a config file needs no delegated-identity import of its own. The Node.js triggers platform's README shows an app with an identity chain.
+- 3b052dc: `delegatedIdentityVerifier` moves to delegated-identity ^0.3.3, whose JSON-RPC chain reader bounds each exchange itself: `chainTimeoutMs` is now passed to it as its `timeoutMs` (delegated-identity's 10 s when absent) instead of wrapping `fetch` with an abort signal. A contract check makes up to three exchanges in a row, which the README now says. Its errors, logged by `onChainError`'s default, never name an RPC URL past its origin, so a key in the URL stays out of the logs.
+- Updated dependencies [9363e84]
+- Updated dependencies [3b052dc]
+  - @etherfold/triggers@0.5.0
+
 ## 0.3.0
 
 ### Minor Changes
