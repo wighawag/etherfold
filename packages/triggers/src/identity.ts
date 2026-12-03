@@ -74,13 +74,16 @@ export type DelegatedIdentityVerifierOptions = {
 	 * code (a Safe, a smart or post-quantum account) proves it authorized the key
 	 * set, with ERC-1271. Either `{chainId, url}` (an RPC endpoint on it, as
 	 * `parseIdentityChains` returns for a domain; `chainId` is checked once with
-	 * `eth_chainId`, and a mismatch makes every contract-account check
-	 * `unavailable` and is logged) or a `ChainReader` of your own.
+	 * `eth_chainId`, and on a mismatch every check, an EOA's included, is
+	 * `unavailable` and logged) or a `ChainReader` of your own.
 	 *
+	 * With one, EVERY registration reads it (an EOA's too: whether the address has
+	 * code, cached), so an EOA's registration also depends on its RPC, and an
+	 * address with code (a 7702 delegation included) is decided by its code alone.
 	 * Absent, the verifier reads no chain, exactly as before it took one: an EOA's
 	 * proof (`ecrecover`) is accepted and an account with code is refused. Changing
-	 * it is a migration for the app's contract accounts (their owners on the new
-	 * chain may differ) and nothing for its EOAs.
+	 * it is a migration for the app's contract accounts and 7702-delegated EOAs
+	 * (their code or owners on the new chain may differ).
 	 */
 	identityChain?: IdentityChainConfig | ChainReader;
 	/**
@@ -107,7 +110,11 @@ export type DelegatedIdentityVerifierOptions = {
 	 * request whatever the cache holds.
 	 */
 	cache?: VerificationCache;
-	/** The bound, in ms, on each call to the identity chain's RPC (`{chainId, url}` only); 10000 when absent. */
+	/**
+	 * The bound, in ms, on each call to the identity chain's RPC (`{chainId, url}`
+	 * only: a `ChainReader` of your own bounds its own calls); 10000 when absent.
+	 * One check can make up to four calls in a row.
+	 */
 	chainTimeoutMs?: number;
 	/** Told of every failure to read the identity chain (`{chainId, url}` only); logged with `console.error` when absent. */
 	onChainError?: (error: Error) => void;
@@ -140,6 +147,22 @@ export function delegatedIdentityVerifier(options: DelegatedIdentityVerifierOpti
 	const serverOrigin = rootOrigin(options.serverOrigin);
 	const served = originOf(options.domain);
 	if (!served) throw new Error(`delegatedIdentityVerifier: the domain "${options.domain}" names no origin`);
+	if (options.policy !== undefined && options.policy !== 'ecdsa-accepted' && options.policy !== 'ecdsa-rejected') {
+		throw new Error(
+			`delegatedIdentityVerifier: the policy "${String(options.policy)}" is neither 'ecdsa-accepted' nor 'ecdsa-rejected'`,
+		);
+	}
+	if (options.gas !== undefined && (typeof options.gas !== 'bigint' || options.gas <= 0n)) {
+		throw new Error(`delegatedIdentityVerifier: the gas "${String(options.gas)}" is not a positive bigint`);
+	}
+	if (
+		options.chainTimeoutMs !== undefined &&
+		(!Number.isSafeInteger(options.chainTimeoutMs) || options.chainTimeoutMs <= 0)
+	) {
+		throw new Error(
+			`delegatedIdentityVerifier: the chainTimeoutMs "${String(options.chainTimeoutMs)}" is not a positive integer`,
+		);
+	}
 	const chain = options.identityChain && chainReader(options.identityChain, served, options);
 	if (options.policy === 'ecdsa-rejected' && !chain) {
 		throw new Error(
@@ -202,13 +225,22 @@ export function delegatedIdentityVerifier(options: DelegatedIdentityVerifierOpti
 				}
 				return {ok: false, reason: verdict.reason};
 			}
+			// Fresh AGAIN after the chain was read: the time window was checked before it, and
+			// a slow read (up to a few `chainTimeoutMs`) must not carry a replay sent at the
+			// window's edge past the moment the original's once-only row is forgotten.
+			const maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_REQUEST_AGE_MS;
+			if (Math.abs((options.clock?.() ?? Date.now()) - verdict.timestamp) > maxAgeMs) {
+				return {ok: false, reason: 'expired'};
+			}
 			const signed = await requestMessage({serverOrigin, method, path, body: rawBody, timestamp: verdict.timestamp});
 			return {
 				ok: true,
 				address: verdict.address.toLowerCase(),
 				once: {
 					key: hex(await sha256(new TextEncoder().encode(signed))),
-					until: verdict.timestamp + (options.maxAgeMs ?? DEFAULT_MAX_REQUEST_AGE_MS),
+					// remembered for twice the window, so the moments between the check above and
+					// the once-only write cannot let a replay in either
+					until: verdict.timestamp + 2 * maxAgeMs,
 				},
 			};
 		},
