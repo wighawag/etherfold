@@ -34,6 +34,14 @@ export type RegistrationRequest = {
  */
 export type AcceptedProof = {ok: true; address: string; once?: {key: string; until: number}};
 
+/**
+ * A proof NOT accepted. `unavailable` says the verifier could not decide, because
+ * something it depends on failed (the identity chain's RPC): the API answers
+ * `503 verifier-unavailable`, never `401`, since the proof may be perfectly good
+ * and a client should retry rather than conclude it is refused.
+ */
+export type RefusedProof = {ok: false; reason: string; unavailable?: true};
+
 /** The seam a registration's proof of address ownership is checked through. */
 export type RegistrationVerifier = {
 	/**
@@ -43,7 +51,7 @@ export type RegistrationVerifier = {
 	 * answers no CORS at all, and only a same-origin page or a server can call it.
 	 */
 	appOrigin?: string;
-	verify(request: RegistrationRequest): Promise<AcceptedProof | {ok: false; reason: string}>;
+	verify(request: RegistrationRequest): Promise<AcceptedProof | RefusedProof>;
 };
 
 /** How long a browser may cache a preflight: ten minutes, so a changed app origin is picked up soon. */
@@ -107,7 +115,12 @@ export function createRegistrationAPI(options: {registry: TriggerRegistry; verif
 			body: record,
 			headers: c.req.raw.headers,
 		});
-		if (!verdict.ok) return {refusal: {status: 401 as const, error: 'invalid-proof', message: verdict.reason}};
+		if (!verdict.ok) {
+			if (verdict.unavailable) {
+				return {refusal: {status: 503 as const, error: 'verifier-unavailable', message: verdict.reason}};
+			}
+			return {refusal: {status: 401 as const, error: 'invalid-proof', message: verdict.reason}};
+		}
 		// a signed request is accepted once: a replay of a registration must not undo a later cancel
 		if (verdict.once && !(await registry.acceptOnce(verdict.once.key, verdict.once.until))) {
 			return {refusal: {status: 401 as const, error: 'invalid-proof', message: 'replayed'}};

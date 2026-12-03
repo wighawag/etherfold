@@ -30,11 +30,14 @@ export type {
 	TriggerRegistry,
 } from './triggers.js';
 export {createRegistrationAPI} from './registration.js';
-export type {RegistrationRequest, RegistrationVerifier} from './registration.js';
+export type {AcceptedProof, RefusedProof, RegistrationRequest, RegistrationVerifier} from './registration.js';
 export {delegatedIdentityVerifier} from './identity.js';
 export {StateReadError, stateReader} from './state.js';
 export type {StateReader} from './state.js';
 export type {DelegatedIdentityVerifierOptions} from './identity.js';
+// what an operator configures an identity chain with, so a config file needs no delegated-identity import of its own
+export {createVerificationCache, parseIdentityChains} from 'delegated-identity';
+export type {ChainReader, IdentityChainConfig, VerificationCache, VerificationPolicy} from 'delegated-identity';
 export {assertActionsFitLane, createDeliverer} from './delivery.js';
 export type {ActionAdapter, Deliverer, DeliveryOutcome, DeliveryPolicy, DeliveryReport} from './delivery.js';
 export {DEFAULT_PUSH_POLICY, DEFAULT_REWARD_POLICY, pushAction, rewardAction, wireKeyOf} from './actions.js';

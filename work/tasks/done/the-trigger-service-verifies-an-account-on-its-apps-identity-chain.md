@@ -19,13 +19,13 @@ Prerequisite: a `delegated-identity` release exporting `verifyAccount`, `ChainRe
 
 ## Acceptance criteria
 
-- [ ] With no identity chain configured, every existing registration test passes unchanged, a contract account is refused with `401`, and no chain is read
-- [ ] With one configured: an EOA registers (one `getCode`, then cached); a contract account whose `isValidSignature` returns the magic value registers; one that reverts or returns anything else is refused `401`; an ERC-6492-wrapped proof for an undeployed account is checked through the simulation
-- [ ] Under `policy: 'ecdsa-rejected'` an account without code is refused
-- [ ] An RPC outage, a timeout, or a chain-ID mismatch answers `503`, never `401`, and caches nothing
-- [ ] A cached positive result still re-checks the request signature; it expires after its TTL, after which a revoked contract proof is refused; a negative result is retried after seconds
-- [ ] The configured gas reaches every `eth_call` and the TTLs reach the shared cache (tested with a stubbed `fetch` behind the shared `jsonRpcChainReader`)
-- [ ] Tests cover the new behaviour (mirror the repo's existing test style; a fake `ChainReader` for the verifier tests, so no local chain is needed)
+- [x] With no identity chain configured, every existing registration test passes unchanged, a contract account is refused with `401`, and no chain is read
+- [x] With one configured: an EOA registers (one `getCode`, then cached); a contract account whose `isValidSignature` returns the magic value registers; one that reverts or returns anything else is refused `401`; an ERC-6492-wrapped proof for an undeployed account is checked through the simulation
+- [x] Under `policy: 'ecdsa-rejected'` an account without code is refused
+- [x] An RPC outage, a timeout, or a chain-ID mismatch answers `503`, never `401`, and caches nothing
+- [x] A cached positive result still re-checks the request signature; it expires after its TTL, after which a revoked contract proof is refused; a negative result is retried after seconds
+- [x] The configured gas reaches every `eth_call` and the TTLs reach the shared cache (tested with a stubbed `fetch` behind the shared `jsonRpcChainReader`)
+- [x] Tests cover the new behaviour (mirror the repo's existing test style; a fake `ChainReader` for the verifier tests, so no local chain is needed)
 
 ## Blocked by
 
@@ -53,3 +53,13 @@ git fetch <remote> && git switch -c work/<slug> <remote>/main
 # on completion, in the work branch's PR/merge:
 git mv work/tasks/ready/<slug>.md work/tasks/done/<slug>.md
 ```
+
+## Decisions
+
+- **`verifyRequest` with options, not a hand-composed `verifyRequestSignature` plus cached `verifyAccount`.** delegated-identity 0.3's `verifyRequest` checks the request signature on every call and its `cache` holds only the ownership half, which is exactly the composition this task described, done once in the library. With no identity chain, the options passed are exactly the ones before (`now`, `maxAgeMs`), so nothing reads a chain.
+- **The identity chain is an option of each app's verifier, not an `IDENTITY_CHAINS` env.** This service is configured by a JavaScript file in which each app builds its own verifier, so a per-verifier chain IS "one identity chain per domain". An operator who keeps the shared env format reads it with `parseIdentityChains` (re-exported, with `createVerificationCache` and the types, so a config needs no delegated-identity import). The policy is per verifier for the same reason, not global.
+- **One cache per verifier by default.** An operator may pass one cache to every app's verifier (delegated-identity keys entries by chain, so that is safe). The lifetimes are delegated-identity's defaults (5 min code, 10 min positive, 5 s negative, outages never), the shared convention.
+- **`chainTimeoutMs` (10 s) is the verifier's own.** The verifier is built by the operator outside the service, so the app's `callTimeoutMs` does not reach it; the default matches it. It applies only to `{chainId, url}`; a caller-supplied `ChainReader` bounds its own calls.
+- **The seam's outage outcome is `RefusedProof.unavailable: true`, answered `503 verifier-unavailable`.** A flag on the refusal keeps every existing verifier valid. The once-only slot is not spent by an outage (it is taken only after an acceptance), so the client may resend the same signed request; a test holds that.
+- **`policy: 'ecdsa-rejected'` without an identity chain is refused when the verifier is built**, since no account could then prove itself; a malformed `{chainId, url}` is refused there too.
+- **Changesets:** `@etherfold/triggers` minor (new options, a new seam outcome, re-exports); `@etherfold/platform-nodejs-triggers` patch (README and its delegated-identity dev dependency).

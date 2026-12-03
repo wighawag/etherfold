@@ -1,10 +1,16 @@
 import {
 	DEFAULT_MAX_REQUEST_AGE_MS,
 	REQUEST_SIGNATURE_HEADER,
+	createVerificationCache,
 	fromDomainToOrigin,
+	jsonRpcChainReader,
 	requestMessage,
 	verifyRequest,
+	type ChainReader,
+	type IdentityChainConfig,
 	type PublicKeySet,
+	type VerificationCache,
+	type VerificationPolicy,
 } from 'delegated-identity';
 import {sha256} from 'delegated-identity/ed25519';
 import type {RegistrationVerifier} from './registration.js';
@@ -24,6 +30,14 @@ import type {RegistrationVerifier} from './registration.js';
 // is the registrant, the body only claims it. Nothing here recovers a request
 // signature (Ed25519 has no recovery); the one secp256k1 recovery left is the
 // wallet's EIP-191 proof, inside delegated-identity.
+//
+// THE IDENTITY CHAIN (etherplay-connect's plan "chain-aware account
+// verification"): an account whose authority is CODE (a Safe, a 4337, 7702 or
+// frame-transaction account, every post-quantum account) can only prove itself
+// with ERC-1271 on a chain. Which chain is the OPERATOR's choice, one per app
+// (`identityChain`), never named by the request: a chain the client picked is
+// exactly what lets someone who controls the same address on another chain in.
+// Without one, nothing reads a chain and only an EOA's proof is accepted.
 // ---------------------------------------------------------------------------
 
 export type DelegatedIdentityVerifierOptions = {
@@ -55,7 +69,54 @@ export type DelegatedIdentityVerifierOptions = {
 	clock?: () => number;
 	/** How far a timestamp may be from the clock, either way; delegated-identity's 60 s when absent. */
 	maxAgeMs?: number;
+	/**
+	 * The app domain's IDENTITY CHAIN: the one chain on which an account with
+	 * code (a Safe, a smart or post-quantum account) proves it authorized the key
+	 * set, with ERC-1271. Either `{chainId, url}` (an RPC endpoint on it, as
+	 * `parseIdentityChains` returns for a domain; `chainId` is checked once with
+	 * `eth_chainId`, and a mismatch makes every contract-account check
+	 * `unavailable` and is logged) or a `ChainReader` of your own.
+	 *
+	 * Absent, the verifier reads no chain, exactly as before it took one: an EOA's
+	 * proof (`ecrecover`) is accepted and an account with code is refused. Changing
+	 * it is a migration for the app's contract accounts (their owners on the new
+	 * chain may differ) and nothing for its EOAs.
+	 */
+	identityChain?: IdentityChainConfig | ChainReader;
+	/**
+	 * `'ecdsa-accepted'` (default) or `'ecdsa-rejected'`: under the latter an
+	 * account without code is refused, since only its code can prove it once the
+	 * protocol deactivates ECDSA (the post-quantum transition). Needs an `identityChain`.
+	 */
+	policy?: VerificationPolicy;
+	/**
+	 * The gas limit of the ERC-1271 `eth_call`: delegated-identity's 30,000,000
+	 * when absent. A post-quantum signature check is expensive, and RPC providers
+	 * cap `eth_call` gas, so the identity chain's RPC must allow this much.
+	 */
+	gas?: bigint;
+	/**
+	 * Where chain reads and contract verdicts are reused (`createVerificationCache`,
+	 * one per process may serve every app): one of the verifier's own, with
+	 * delegated-identity's defaults, when absent. Its lifetimes are SECURITY
+	 * PARAMETERS: a positive result (10 min) is the OFF-CHAIN REVOCATION LATENCY
+	 * for a contract account, how long an owner a Safe removed, or a key an account
+	 * rotated, can still register; `getCode` (5 min) is how late an account's move
+	 * to code is noticed, its old key accepted until then; a refusal is kept 5 s;
+	 * `unavailable` is never kept. The request signature is checked on every
+	 * request whatever the cache holds.
+	 */
+	cache?: VerificationCache;
+	/** The bound, in ms, on each call to the identity chain's RPC (`{chainId, url}` only); 10000 when absent. */
+	chainTimeoutMs?: number;
+	/** Told of every failure to read the identity chain (`{chainId, url}` only); logged with `console.error` when absent. */
+	onChainError?: (error: Error) => void;
+	/** The fetch the identity chain's RPC is called with (`{chainId, url}` only); the global one when absent. */
+	fetch?: typeof fetch;
 };
+
+/** The default bound on one call to the identity chain, as an app's `callTimeoutMs`. */
+const DEFAULT_CHAIN_TIMEOUT_MS = 10_000;
 
 /**
  * A `RegistrationVerifier` over delegated-identity, for one app. A registration's body is
@@ -79,6 +140,21 @@ export function delegatedIdentityVerifier(options: DelegatedIdentityVerifierOpti
 	const serverOrigin = rootOrigin(options.serverOrigin);
 	const served = originOf(options.domain);
 	if (!served) throw new Error(`delegatedIdentityVerifier: the domain "${options.domain}" names no origin`);
+	const chain = options.identityChain && chainReader(options.identityChain, served, options);
+	if (options.policy === 'ecdsa-rejected' && !chain) {
+		throw new Error(
+			"delegatedIdentityVerifier: the policy 'ecdsa-rejected' needs an `identityChain`: without one no account could prove itself",
+		);
+	}
+	// with no identity chain, the options are exactly the ones before it existed: nothing reads a chain
+	const chainOptions = chain
+		? {
+				chain,
+				cache: options.cache ?? createVerificationCache(),
+				...(options.policy ? {policy: options.policy} : {}),
+				...(options.gas === undefined ? {} : {gas: options.gas}),
+			}
+		: {};
 
 	return {
 		appOrigin: served,
@@ -116,9 +192,16 @@ export function delegatedIdentityVerifier(options: DelegatedIdentityVerifierOpti
 				{
 					...(options.clock ? {now: options.clock()} : {}),
 					...(options.maxAgeMs === undefined ? {} : {maxAgeMs: options.maxAgeMs}),
+					...chainOptions,
 				},
 			);
-			if (!verdict.ok) return {ok: false, reason: verdict.reason};
+			if (!verdict.ok) {
+				// the chain could not be read: the proof may be good, so it is not refused (503, not 401)
+				if (verdict.reason === 'unavailable') {
+					return {ok: false, reason: 'the identity chain could not be read', unavailable: true};
+				}
+				return {ok: false, reason: verdict.reason};
+			}
 			const signed = await requestMessage({serverOrigin, method, path, body: rawBody, timestamp: verdict.timestamp});
 			return {
 				ok: true,
@@ -130,6 +213,35 @@ export function delegatedIdentityVerifier(options: DelegatedIdentityVerifierOpti
 			};
 		},
 	};
+}
+
+/**
+ * The reader of an app's identity chain: the one given, or a JSON-RPC one over
+ * `{chainId, url}` whose every call is bounded and whose every failure is told.
+ */
+function chainReader(
+	identityChain: IdentityChainConfig | ChainReader,
+	served: string,
+	options: DelegatedIdentityVerifierOptions,
+): ChainReader {
+	if ('getCode' in identityChain && typeof identityChain.getCode === 'function') return identityChain;
+	const {chainId, url} = identityChain as IdentityChainConfig;
+	if (!Number.isSafeInteger(chainId) || chainId <= 0) {
+		throw new Error(`delegatedIdentityVerifier: the identity chain's chainId "${String(chainId)}" is not a chain id`);
+	}
+	if (typeof url !== 'string' || !/^https?:\/\//.test(url)) {
+		throw new Error(`delegatedIdentityVerifier: the identity chain's url is not an http(s) URL`);
+	}
+	const timeoutMs = options.chainTimeoutMs ?? DEFAULT_CHAIN_TIMEOUT_MS;
+	const fetchFn = options.fetch ?? fetch;
+	return jsonRpcChainReader({
+		url,
+		chainId,
+		fetch: (input, init) => fetchFn(input, {...init, signal: AbortSignal.timeout(timeoutMs)}),
+		onError:
+			options.onChainError ??
+			((error) => console.error(`trigger service: the identity chain (${chainId}) of ${served} failed`, error)),
+	});
 }
 
 function hex(bytes: Uint8Array): string {
