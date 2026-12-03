@@ -113,7 +113,7 @@ export type DelegatedIdentityVerifierOptions = {
 	/**
 	 * The bound, in ms, on each call to the identity chain's RPC (`{chainId, url}`
 	 * only: a `ChainReader` of your own bounds its own calls); 10000 when absent.
-	 * One check can make up to four calls in a row.
+	 * One contract check can make up to three exchanges in a row.
 	 */
 	chainTimeoutMs?: number;
 	/** Told of every failure to read the identity chain (`{chainId, url}` only); logged with `console.error` when absent. */
@@ -121,9 +121,6 @@ export type DelegatedIdentityVerifierOptions = {
 	/** The fetch the identity chain's RPC is called with (`{chainId, url}` only); the global one when absent. */
 	fetch?: typeof fetch;
 };
-
-/** The default bound on one call to the identity chain, as an app's `callTimeoutMs`. */
-const DEFAULT_CHAIN_TIMEOUT_MS = 10_000;
 
 /**
  * A `RegistrationVerifier` over delegated-identity, for one app. A registration's body is
@@ -264,12 +261,12 @@ function chainReader(
 	if (typeof url !== 'string' || !/^https?:\/\//.test(url)) {
 		throw new Error(`delegatedIdentityVerifier: the identity chain's url is not an http(s) URL`);
 	}
-	const timeoutMs = options.chainTimeoutMs ?? DEFAULT_CHAIN_TIMEOUT_MS;
-	const fetchFn = options.fetch ?? fetch;
+	// each JSON-RPC exchange is bounded by the reader itself (delegated-identity's 10 s when absent)
 	return jsonRpcChainReader({
 		url,
 		chainId,
-		fetch: (input, init) => fetchFn(input, {...init, signal: AbortSignal.timeout(timeoutMs)}),
+		...(options.chainTimeoutMs === undefined ? {} : {timeoutMs: options.chainTimeoutMs}),
+		...(options.fetch ? {fetch: options.fetch} : {}),
 		onError:
 			options.onChainError ??
 			((error) => console.error(`trigger service: the identity chain (${chainId}) of ${served} failed`, error)),
