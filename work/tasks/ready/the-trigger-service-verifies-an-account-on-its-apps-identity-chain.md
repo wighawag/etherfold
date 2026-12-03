@@ -5,28 +5,15 @@ blockedBy: []
 covers: []
 ---
 
-<!-- open-questions -->
-
-## Open questions
-
-Each has a proposed answer the build takes unless the human says otherwise (the cache TTLs are a security parameter: the plan asks that they be named as such).
-
-1. **Default positive-result TTL** (the off-chain revocation latency for a contract account: how long a Safe owner that was removed, or a rotated post-quantum key, can still register). Proposed: 5 minutes, configurable per app.
-2. **Default `getCode` TTL** (how late an account's switch to code, a 7702 delegation or a deployment, is noticed). Proposed: 5 minutes, configurable. Negative results: 10 seconds, configurable but capped at 60 s.
-3. **Default `eth_call` gas** for `isValidSignature` and the ERC-6492 simulation. Proposed: 50,000,000 (geth's default `RPCGasCap`; ZKNOX's post-quantum verifiers fit well under it), configurable; the README says the operator's RPC must allow it.
-4. **Is the identity chain an `rpcUrl` in the verifier's options, or published by the app** (the plan's first open question)? Proposed: verifier config, per app, as everything else in this service is; publishing it is a later, additive change.
-
-<!-- /open-questions -->
-
 ## What to build
 
 `delegatedIdentityVerifier` (`@etherfold/triggers`) learns to read ONE chain, the app domain's **identity chain**, so a contract account (a Safe, a 4337, 7702 or frame-transaction account, and every post-quantum account) can register, using `delegated-identity`'s new `verifyAccount` (etherplay-connect `plans/chain-aware-account-verification.md`, which this task implements for the trigger service; its "Decided: the chain is not in the signed message" section is the why).
 
-Prerequisite: a `delegated-identity` release exporting `verifyAccount`, `ChainReader` and `VerificationPolicy` (session `pq/delegated-identity` announces it; else check `npm view delegated-identity versions`). If it is absent or its API differs from the plan's, stop and route to needs-attention.
+Prerequisite: a `delegated-identity` release exporting `verifyAccount`, `ChainReader`, `VerificationPolicy`, and the shared helpers `jsonRpcChainReader`, `createVerificationCache` (the ownership half) and `parseIdentityChains` (session `pq/delegated-identity` announces it; else check `npm view delegated-identity versions`). If it is absent or its API differs from what is assumed here, stop and route to needs-attention. This service implements NO JSON-RPC reader, cache or chain-list parser of its own: it wires its config to those helpers, so missiv, push-notification-server and this service behave the same (conventions decided by `pq/orchestrator`, 2026-12-03).
 
-- **Configuration, per app, in the verifier's options**: an optional `identityChain: {chainId, rpcUrl}` (or a caller-supplied `ChainReader` for tests and custom transports), an optional `policy` (`'ecdsa-accepted'` default, `'ecdsa-rejected'`), the call gas and the cache TTLs. The chain is the operator's, never named by the request. **Without `identityChain` the behaviour is exactly today's**: the code path is the current `verifyRequest` call, untouched, so EOAs register and contract accounts are refused.
-- **A JSON-RPC `ChainReader` over plain `fetch`** (no RPC library; `@etherfold/triggers` stays platform-neutral): `eth_getCode` and `eth_call` at `latest`, `eth_call` with an explicit generous `gas`, every call bounded by a timeout. A revert is a result (`not-authorized`), a transport or RPC failure is an outage (`unavailable`), following the `ChainReader` contract delegated-identity pins. It checks `eth_chainId` against the configured `chainId` once (until it matches), and a mismatch is `unavailable` with a reason naming both chains, never a verdict about the account.
-- **Caching**, in memory, per verifier: `getCode` per address (short TTL), positive `verifyAccount` results per (chain, address, `keySetRef`, ownership signature) with the TTL documented as the **revocation latency**, negative results for seconds only, outages never. The request signature (`verifyRequestSignature`) is checked on every request, before the account, so a cache hit never skips it; the cache only spares the chain read.
+- **Configuration, per app, in the verifier's options** (the operator's config file is JavaScript, so the per-app verifier IS the "one identity chain per domain" of the shared convention, and an operator who keeps the shared `IDENTITY_CHAINS` env format, `<domain>=<chainId>@<rpcUrl>`, reads it with `parseIdentityChains` in that file): an optional `identityChain: {chainId, rpcUrl}` (or a caller-supplied `ChainReader` for tests and custom transports), with the `chainId` MANDATORY, checked once via `eth_chainId` by the shared reader; a mismatch makes every contract-account check for that app `unavailable` and is logged loudly. An optional `policy` (`'ecdsa-accepted'` default, `'ecdsa-rejected'`), the `eth_call` gas and the cache TTLs complete it. The chain is the operator's, never named by the request. **Without `identityChain` the behaviour is exactly today's**: the code path is the current `verifyRequest` call, untouched, so EOAs register and contract accounts are refused.
+- **Shared defaults** (each configurable, each documented as the security parameter it is): `eth_call` gas 30,000,000, passed on every call (the operator's RPC must allow it; post-quantum verifiers are expensive); `getCode` cached 5 minutes; a positive result cached 10 minutes, documented as the **off-chain revocation latency** for contract accounts (how long a removed Safe owner or a rotated key can still register); a negative result 5 seconds; `unavailable` never cached. Every outbound call is also bounded by the app's call timeout.
+- **The request signature is checked on every request** (`verifyRequestSignature`), before the account, so a cache hit never skips it; the cache only spares the chain read.
 - **`unavailable` is not "forbidden"**: the `RegistrationVerifier` seam gains a distinct outage outcome that `createRegistrationAPI` answers with `503` (`error: 'verifier-unavailable'`), not `401`, and a refused or unavailable proof consumes no once-only slot.
 - Docs: the README (the identity chain, the RPC gas requirement, each TTL named as the security parameter it is), `CONTEXT.md`'s **registration proof** entry, and the Node.js platform's README (the config example). Changesets: `@etherfold/triggers` minor (additive options, a new seam outcome); the Node.js platform patch if only docs and tests change.
 
@@ -37,7 +24,7 @@ Prerequisite: a `delegated-identity` release exporting `verifyAccount`, `ChainRe
 - [ ] Under `policy: 'ecdsa-rejected'` an account without code is refused
 - [ ] An RPC outage, a timeout, or a chain-ID mismatch answers `503`, never `401`, and caches nothing
 - [ ] A cached positive result still re-checks the request signature; it expires after its TTL, after which a revoked contract proof is refused; a negative result is retried after seconds
-- [ ] The JSON-RPC reader sends an explicit `gas` on `eth_call` and is tested against a stubbed `fetch` (revert vs outage, chain-ID check, timeout)
+- [ ] The configured gas reaches every `eth_call` and the TTLs reach the shared cache (tested with a stubbed `fetch` behind the shared `jsonRpcChainReader`)
 - [ ] Tests cover the new behaviour (mirror the repo's existing test style; a fake `ChainReader` for the verifier tests, so no local chain is needed)
 
 ## Blocked by
