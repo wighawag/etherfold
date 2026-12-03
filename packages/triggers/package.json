@@ -22,7 +22,7 @@
 		"directory": "packages/triggers"
 	},
 	"dependencies": {
-		"delegated-identity": "^0.3.1",
+		"delegated-identity": "^0.3.3",
 		"hono": "^4.13.3",
 		"remote-sql": "^0.0.7",
 		"viem": "^2.52.0"
