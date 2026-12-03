@@ -817,8 +817,8 @@ importers:
   packages/triggers:
     dependencies:
       delegated-identity:
-        specifier: ^0.2.0
-        version: 0.2.0
+        specifier: ^0.3.0
+        version: 0.3.0
       hono:
         specifier: ^4.13.3
         version: 4.13.3
@@ -1030,8 +1030,8 @@ importers:
         specifier: ^0.1.5
         version: 0.1.6
       delegated-identity:
-        specifier: ^0.2.0
-        version: 0.2.0
+        specifier: ^0.3.0
+        version: 0.3.0
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -3195,6 +3195,9 @@ packages:
 
   delegated-identity@0.2.0:
     resolution: {integrity: sha512-UOysSpobqDIzv6SzJ+a5HOTyJRWIOC34vqrZEH4MSoNcCPboxm3XIduCR8UYtRrrhgukzBrXGBP/vXLvwrny8Q==}
+
+  delegated-identity@0.3.0:
+    resolution: {integrity: sha512-vFsX3M5WYqtwPBb+Smimc2Jf9af0PuBIYhx5rKLElYZ3BYddllLSLGnZAoA6n/eUTEjJZPqBgcsyH9Io7U9xxw==}
 
   delegates@1.0.0:
     resolution: {integrity: sha512-bd2L678uiWATM6m5Z1VzNCErI3jiGzt6HGY8OVICs40JQq/HALfbyNJmp0UDakEY4pMMaN0Ly5om/B1VI/+xfQ==}
@@ -7013,6 +7016,12 @@ snapshots:
   delayed-stream@1.0.0: {}
 
   delegated-identity@0.2.0:
+    dependencies:
+      '@noble/curves': 1.9.7
+      '@noble/hashes': 1.8.0
+      '@noble/secp256k1': 2.3.0
+
+  delegated-identity@0.3.0:
     dependencies:
       '@noble/curves': 1.9.7
       '@noble/hashes': 1.8.0
