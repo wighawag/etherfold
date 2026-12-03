@@ -213,7 +213,7 @@ export function delegatedIdentityVerifier(options: DelegatedIdentityVerifierOpti
 					ownershipSignature: ownershipSignature as `0x${string}`,
 				},
 				{
-					...(options.clock ? {now: options.clock()} : {}),
+					...(options.clock ? {now: options.clock} : {}),
 					...(options.maxAgeMs === undefined ? {} : {maxAgeMs: options.maxAgeMs}),
 					...chainOptions,
 				},
