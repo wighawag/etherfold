@@ -1,6 +1,6 @@
 #! /usr/bin/env node
-import {loadEnv} from 'ldenv';
-loadEnv();
+import {loadCliEnv} from './env.js';
+loadCliEnv();
 
 import {createProgram} from './program.js';
 
