@@ -1,6 +1,12 @@
 #! /usr/bin/env node
 import {loadCliEnv} from './env.js';
-loadCliEnv();
+try {
+	loadCliEnv();
+} catch (err) {
+	// an env file ldenv refuses: its message names the file
+	console.error(`etherfold: ${(err as Error).message}`);
+	process.exit(1);
+}
 
 import {createProgram} from './program.js';
 
