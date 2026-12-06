@@ -37,7 +37,7 @@
 		"@etherfold/utils": "workspace:*",
 		"commander": "^15.0.0",
 		"eip-1193": "^0.7.2",
-		"ldenv": "^0.5.0",
+		"ldenv": "^0.10.1",
 		"named-logs": "^0.4.1",
 		"named-logs-console": "^0.5.1",
 		"remote-sql": "^0.0.7"
@@ -64,6 +64,6 @@
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"cli": "node ./dist/cli.js",
-		"test:manual": "ldenv -m localhost node ./dist/cli.js build -p ../../../../../wighawag/jolly-roger/indexer/dist/index.js -n @@RPC_URL_:DEPLOYMENT_CONTEXT,RPC_URL -d ../../../../wighawag/jolly-roger/contracts/deployments/@@DEPLOYMENT_CONTEXT --store sqlite --db file:./test-manual.db @@"
+		"test:manual": "ldenv -m localhost node ./dist/cli.js build -p ../../../../../wighawag/jolly-roger/indexer/dist/index.js -n @@{RPC_URL_@@DEPLOYMENT_CONTEXT/RPC_URL} -d ../../../../wighawag/jolly-roger/contracts/deployments/@@DEPLOYMENT_CONTEXT --store sqlite --db file:./test-manual.db @@"
 	}
 }
