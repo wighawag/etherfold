@@ -1,5 +1,6 @@
 import {
-	answeredRow,
+	matchesPlanned,
+	pageOfRows,
 	planChildren,
 	planFind,
 	RowsExaminedBoundError,
@@ -7,10 +8,9 @@ import {
 	type ChildrenQuery,
 	type FindQuery,
 	type Page,
-	type PlannedOrder,
 	type PlannedWhere,
 } from '@etherfold/accessor';
-import {boundedListing, compareUtf8, type NormalizedEntity} from '@etherfold/state-store';
+import type {NormalizedEntity} from '@etherfold/state-store';
 import {walk} from './idb.js';
 import {
 	above,
@@ -35,8 +35,9 @@ import {
  * column STORES (a `u256` as its 32 big-endian bytes) and every comparison with
  * null has already been folded to "matches nothing".
  *
- * The in-memory rules are the seam's, written out because IndexedDB's own key
- * order is not them: text compares as UTF-8 bytes (code point order, SQLite's
+ * The in-memory rules are the seam's (`matchesPlanned` / `pageOfRows` in
+ * `@etherfold/accessor`, shared with every scanning accessor), applied because
+ * IndexedDB's own key order is not them: text compares as UTF-8 bytes (code point order, SQLite's
  * BINARY collation), NOT as JavaScript's UTF-16 `<` nor IndexedDB's UTF-16 key
  * order, which disagree on a supplementary-plane character against U+E000 to
  * U+FFFF; bytes compare bytewise, a prefix first (so a `u256` orders
@@ -299,102 +300,6 @@ function deltaRefusal(entity: NormalizedEntity, at: number, bound: number): Rows
 	);
 }
 
-/** Sort, cut to `limit` (plus the one that says whether it cut), and answer as the seam answers. */
-function pageOf<T>(entity: NormalizedEntity, rows: Row[], orderBy: PlannedOrder | undefined, limit: number): Page<T> {
-	rows.sort(rowOrder(entity, orderBy));
-	return boundedListing(
-		rows.slice(0, limit + 1).map((row) => answeredRow(entity, row) as T),
-		limit,
-	);
-}
-
-/** The planned order, nulls placed as the seam promises, then the declared id ascending as UTF-8. */
-function rowOrder(entity: NormalizedEntity, orderBy: PlannedOrder | undefined): (a: Row, b: Row) => number {
-	return (a, b) => {
-		if (orderBy) {
-			const ordered = compareOrdered(a[orderBy.column] ?? null, b[orderBy.column] ?? null, orderBy.direction);
-			if (ordered !== 0) return ordered;
-		}
-		for (const column of entity.id) {
-			const tie = compareStored(a[column], b[column]);
-			if (tie !== 0) return tie;
-		}
-		return 0;
-	};
-}
-
-/** Nulls first ascending and last descending, which is one rule: null is the smallest value. */
-function compareOrdered(a: unknown, b: unknown, direction: 'asc' | 'desc'): number {
-	const ascending = a === null ? (b === null ? 0 : -1) : b === null ? 1 : compareStored(a, b);
-	return direction === 'asc' ? ascending : -ascending;
-}
-
-/** Whether a stored row matches a planned predicate. A null field matches no comparison. */
-function matches(where: PlannedWhere | undefined, values: Row): boolean {
-	if (where === undefined) return true;
-	switch (where.kind) {
-		case 'and':
-			return where.of.every((one) => matches(one, values));
-		case 'or':
-			return where.of.some((one) => matches(one, values));
-		case 'isNull':
-			return (values[where.column] ?? null) === null ? where.isNull : !where.isNull;
-		case 'in': {
-			const value = values[where.column] ?? null;
-			return value !== null && where.operands.some((operand) => compareStored(value, operand) === 0);
-		}
-		case 'compare': {
-			const value = values[where.column] ?? null;
-			if (value === null) return false;
-			const compared = compareStored(value, where.operand);
-			switch (where.op) {
-				case 'eq':
-					return compared === 0;
-				case 'ne':
-					return compared !== 0;
-				case 'lt':
-					return compared < 0;
-				case 'lte':
-					return compared <= 0;
-				case 'gt':
-					return compared > 0;
-				case 'gte':
-					return compared >= 0;
-			}
-		}
-	}
-}
-
-/**
- * Two non-null STORED values of one column, in the seam's order: text as UTF-8
- * bytes, numbers as numbers, bytes bytewise. The planner has already refused an
- * operand of the wrong kind, so two different kinds meeting here is a defect and
- * is thrown rather than guessed at.
- */
-function compareStored(a: unknown, b: unknown): number {
-	if (typeof a === 'string' && typeof b === 'string') return compareUtf8(a, b);
-	if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : a > b ? 1 : 0;
-	const left = bytesOf(a);
-	const right = bytesOf(b);
-	if (left && right) return compareBytes(left, right);
-	throw new Error(`the IndexedDB accessor cannot compare a stored ${kindOf(a)} with a ${kindOf(b)}`);
-}
-
-function compareBytes(a: Uint8Array, b: Uint8Array): number {
-	const length = Math.min(a.length, b.length);
-	for (let index = 0; index < length; index++) {
-		if (a[index] !== b[index]) return a[index]! - b[index]!;
-	}
-	return a.length - b.length;
-}
-
-function bytesOf(value: unknown): Uint8Array | undefined {
-	if (value instanceof Uint8Array) return value;
-	if (value instanceof ArrayBuffer) return new Uint8Array(value);
-	if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-	return undefined;
-}
-
-function kindOf(value: unknown): string {
-	return value === null ? 'null' : value instanceof Uint8Array ? 'blob' : typeof value;
-}
+/** The seam's in-memory rules, shared with every scanning accessor (`@etherfold/accessor`'s `scan.ts`). */
+const pageOf = pageOfRows;
+const matches = matchesPlanned;

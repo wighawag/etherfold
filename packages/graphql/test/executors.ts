@@ -4,6 +4,7 @@ import type {Accessor} from '@etherfold/accessor';
 import {BLOCKS, IndexedDBStateStore, type IndexedDBStateStoreOptions} from '@etherfold/state-store-indexeddb';
 import {VersionedStateStore, type VersionedStateStoreOptions} from '@etherfold/state-store-sqlite';
 import type {EntityDeclaration, QueryReads, StateStoreBackend} from '@etherfold/state-store';
+import {createMemoryStateStore, type MemoryStateStoreOptions} from '@etherfold/browser';
 import {RemoteLibSQL} from 'remote-sql-libsql';
 import type {QueryExecutorFactory, QuerySubject} from '../src/conformance/index.js';
 import {buildQuerySchema, localExecutor, queryBlocksOf, type QueryContext} from '../src/index.js';
@@ -94,4 +95,18 @@ async function highestBlock(databaseName: string): Promise<number | undefined> {
 		cursor.onsuccess = () => resolve(cursor.result ? (cursor.result.key as number) : undefined);
 		cursor.onerror = () => reject(cursor.error);
 	});
+}
+
+/**
+ * The in-memory store an offline world keeps its fold in
+ * (`createMemoryStateStore` in `@etherfold/browser`): the reference store, its
+ * query reads, and an accessor that scans its rows (`rowsAccessor`).
+ */
+export function memoryExecutor(options: MemoryStateStoreOptions = {}, wrap?: AccessorWrap): QueryExecutorFactory {
+	return async (declarations) => {
+		const store = await createMemoryStateStore(declarations, options);
+		await store.migrate();
+		const reads = store as unknown as QueryReads;
+		return subject(store, declarations, store.accessor(), () => reads.tip(), wrap);
+	};
 }

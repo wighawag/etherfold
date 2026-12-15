@@ -90,17 +90,23 @@ How often to wake is a cost decision as well as a latency one. A host folds what
 **When the chain runs in the tab** (an offline world), the state does not have to be durable either: keep the stream on disk (`keepStreamOnIndexedDB`) and the state in memory, and a reload re-folds the stored stream without asking the chain for anything it already answered.
 
 ```ts
-import {MemoryStateStore, openForWriting} from '@etherfold/state-store';
-
-const createState = async () =>
+const createState = async (context) =>
 	openForWriting(
 		await createBrowserStateStore(processor.entities, {
-			backend: (entities) => new MemoryStateStore(entities, {retention: 'revert-only', finalityDepth: 12}),
+			backend: 'memory',
+			finalityDepth: 12,
+			// optional: save the state now and then, so a reload re-folds only what came after
+			snapshots: {databaseName: `world-${worldId}-${context.stream}`, everyBlocks: 140},
 		}),
 	);
 ```
 
-On the same phone that cycle then costs 15 ms folded together (84 block by block), and the price moves to the reload: 15 to 20 ms per heavy cycle the world has played, most of it decoding the stored logs (2.2 to 3.0 s for 150 heavy cycles). Use `MemoryStateStore`, not the light patch store, whose cost grows with the state. A memory store is one tab's: a reader in another tab cannot open it.
+On the same phone a heavy cycle then costs 15 ms folded together (84 block by block), and the price moves to the reload, which re-folds what the world has played since the state was last saved. Two things keep that small:
+
+- **Decoding is fast for a game's events.** An event whose inputs are all fixed-size words (`address`, `bool`, `uintN`, `intN`, `bytesN`), which is what a game's events usually are, is decoded by slicing them, with the same answer viem gives, five to six times faster on a desktop (`createLogDecoder` and every fetch and replay use it; nothing to configure). It is the bulk of a re-fold.
+- **`snapshots` saves the state** to IndexedDB every `everyBlocks` blocks, behind the fold, as of the newest block `finalityDepth` behind the store's tip, together with the cursor of that block. Set `finalityDepth` to the stream's finality: absent it is 0, which is right only for a chain that cannot reorg. A reload installs it and re-folds the stream from there. To save at a save point the app knows of (a turn ended), build the store with `createMemoryStateStore` (the same options, `backend` aside), which answers a store with `saveSnapshot()`, and keep that reference before claiming it. Without `snapshots` every load re-folds the whole stream, which is fine for a world that is not too busy. A snapshot computed by another processor is discarded on load and the stream re-folded, as a store on disk would be. Name `databaseName` per world and per generation, as you would a store on disk.
+
+The memory store answers everything a store on disk answers, GraphQL included (its accessor scans its rows), and keeps a window of 64 blocks of history by default, or the finality depth if larger (`retention`), so a read pinned to a recent block hash is answered. Use it, not the light patch store, whose cost grows with the state. A memory store is one tab's: a reader in another tab cannot open it.
 
 ### The provider and the settings: from the tab, or from the entry
 

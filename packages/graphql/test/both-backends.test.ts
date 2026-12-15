@@ -9,7 +9,7 @@ import {
 	type QueryExecutorFactory,
 } from '../src/conformance/index.js';
 import {QUERY_ERROR_CODES, transportFailure, type QueryResult} from '../src/index.js';
-import {indexedDBExecutor, sqliteExecutor, type AccessorWrap} from './executors.js';
+import {indexedDBExecutor, memoryExecutor, sqliteExecutor, type AccessorWrap} from './executors.js';
 import {block, deposit, pool} from './fixtures.js';
 import {hashOf} from '../src/conformance/fixtures.js';
 
@@ -27,6 +27,7 @@ const BACKENDS = {
 	sqlite: (wrap?: AccessorWrap) => sqliteExecutor({retention: {blocks: 60}, finalityDepth: 60}, wrap),
 	indexeddb: (wrap?: AccessorWrap) =>
 		indexedDBExecutor({retention: {blocks: 60}, finalityDepth: 60, rowsExaminedBound: BOUND}, wrap),
+	memory: (wrap?: AccessorWrap) => memoryExecutor({retention: {blocks: 60}, finalityDepth: 60}, wrap),
 } as const;
 
 describe('the same query answers the same bytes on SQLite and on IndexedDB', () => {
@@ -38,6 +39,7 @@ describe('the same query answers the same bytes on SQLite and on IndexedDB', () 
 				answers.push(serialised(await executor(one.request)));
 			}
 			expect(answers[1]).toBe(answers[0]);
+			expect(answers[2]).toBe(answers[0]);
 		});
 	}
 
@@ -50,6 +52,7 @@ describe('the same query answers the same bytes on SQLite and on IndexedDB', () 
 		}
 		expect(answers[0]!.errors?.[0]?.extensions.code).toBe(QUERY_ERROR_CODES.blockNotRetained);
 		expect(serialised(answers[1])).toBe(serialised(answers[0]));
+		expect(serialised(answers[2])).toBe(serialised(answers[0]));
 	});
 });
 

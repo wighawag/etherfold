@@ -9,6 +9,7 @@ import {
 	type WritableStateStore,
 } from '@etherfold/state-store';
 import {IndexedDBStateStore} from '@etherfold/state-store-indexeddb';
+import {createMemoryStateStore, type BrowserMemoryStateStore} from '../src/index.js';
 import {PatchStateStore} from '@etherfold/state-store-patch';
 
 /**
@@ -130,7 +131,9 @@ const processor = {
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 type Params = {
-	store?: 'indexeddb' | 'memory' | 'patch';
+	/** `snapshots`: `createMemoryStateStore` from `@etherfold/browser`, saving a snapshot every `everyBlocks`. */
+	store?: 'indexeddb' | 'memory' | 'patch' | 'snapshots';
+	everyBlocks?: number;
 	cycles?: number;
 	/** Fetch and fold once per CYCLE (a host woken when the cycle ends), not once per block. */
 	perCycle?: boolean;
@@ -245,7 +248,12 @@ const lastSyncAt = (block: number) => ({
 });
 
 /** The stream cache's append, as `keepStreamOnIndexedDB` makes it: one transaction, read the cursor, put two records. */
-async function appendSegment(db: IDBDatabase, ordinal: number, logs: IncludedEIP1193Log[]): Promise<void> {
+async function appendSegment(
+	db: IDBDatabase,
+	ordinal: number,
+	logs: IncludedEIP1193Log[],
+	block: number,
+): Promise<void> {
 	const tx = db.transaction('stream', 'readwrite');
 	const done = new Promise<void>((resolve, reject) => {
 		tx.oncomplete = () => resolve();
@@ -253,7 +261,7 @@ async function appendSegment(db: IDBDatabase, ordinal: number, logs: IncludedEIP
 	});
 	const store = tx.objectStore('stream');
 	await new Promise((resolve) => (store.get(['cursor']).onsuccess = resolve));
-	store.put({events: logs}, ['segment', ordinal]);
+	store.put({events: logs, block}, ['segment', ordinal]);
 	store.put({ordinal}, ['cursor']);
 	await done;
 }
@@ -272,22 +280,26 @@ const cut: CodeUnderTest = {
 	async run(ctx: RunContext): Promise<RunResult> {
 		const params = ctx.params as Params;
 		const cycles = params.cycles ?? 150;
-		const memory = params.store === 'memory' || params.store === 'patch';
+		const memory = params.store === 'memory' || params.store === 'patch' || params.store === 'snapshots';
 		const errors: string[] = [];
 		const perCycle: number[] = [];
 		const results: Record<string, unknown> = {};
 		const tag = `offline-world-${Date.now()}`;
 		const decode = createLogDecoder<GameABI>({contracts: [{abi: ABI, address: GAME}]});
-		const build = (): StateStoreBackend =>
-			params.store === 'patch'
-				? new PatchStateStore(ENTITIES, {retention: 'revert-only', finalityDepth: 64})
-				: params.store === 'memory'
-					? new MemoryStateStore(ENTITIES, {retention: 'revert-only', finalityDepth: 64})
-					: new IndexedDBStateStore(ENTITIES, {databaseName: `${tag}-state`});
+		const build = async (): Promise<StateStoreBackend> =>
+			params.store === 'snapshots'
+				? createMemoryStateStore(ENTITIES, {
+						snapshots: {databaseName: `${tag}-snapshot`, everyBlocks: params.everyBlocks ?? 140},
+					})
+				: params.store === 'patch'
+					? new PatchStateStore(ENTITIES, {retention: 'revert-only', finalityDepth: 64})
+					: params.store === 'memory'
+						? new MemoryStateStore(ENTITIES, {retention: 'revert-only', finalityDepth: 64})
+						: new IndexedDBStateStore(ENTITIES, {databaseName: `${tag}-state`});
 		const streamDb = await open(`${tag}-stream`);
 		const opened: StateStoreBackend[] = [];
 		try {
-			const backend = build();
+			const backend = await build();
 			opened.push(backend);
 			const store: WritableStateStore = await openForWriting(backend);
 			let ordinal = 0;
@@ -296,7 +308,7 @@ const cut: CodeUnderTest = {
 				const started = performance.now();
 				for (const logs of params.perCycle ? [blocks.flat()] : blocks) {
 					block += params.perCycle ? blocks.length : 1;
-					await appendSegment(streamDb, ordinal++, logs);
+					await appendSegment(streamDb, ordinal++, logs, block);
 					await applyEventStream(store, processor, decode(logs) as LogEvent<GameABI>[], undefined, {
 						key: SYNC_CURSOR_KEY,
 						lastSync: lastSyncAt(block) as never,
@@ -308,14 +320,24 @@ const cut: CodeUnderTest = {
 			// a game whose logs did not decode would fold nothing and reload to nothing
 			if (!expected) throw new Error('the game folded no cycle: its logs did not decode');
 
+			// A SAVE POINT, timed: the whole state written out as a snapshot
+			if (params.store === 'snapshots') {
+				const saving = performance.now();
+				await (backend as BrowserMemoryStateStore).saveSnapshot();
+				results.saveMs = +(performance.now() - saving).toFixed(1);
+			}
+
 			// THE RELOAD
 			const reloadStarted = performance.now();
-			const again = memory ? build() : new IndexedDBStateStore(ENTITIES, {databaseName: `${tag}-state`});
+			const again = memory ? await build() : new IndexedDBStateStore(ENTITIES, {databaseName: `${tag}-state`});
 			opened.push(again);
 			const reopened = await openForWriting(again);
+			// with snapshots, what the snapshot already holds is not re-folded
+			const origin = (again as {snapshotOrigin?: number}).snapshotOrigin ?? -1;
+			const restoredMs = performance.now() - reloadStarted;
 			let refolded: unknown;
 			if (memory) {
-				const segments = await new Promise<{events: IncludedEIP1193Log[]}[]>((resolve, reject) => {
+				const stored = await new Promise<{events: IncludedEIP1193Log[]; block: number}[]>((resolve, reject) => {
 					const request = streamDb
 						.transaction('stream', 'readonly')
 						.objectStore('stream')
@@ -323,15 +345,19 @@ const cut: CodeUnderTest = {
 					request.onsuccess = () => resolve(request.result);
 					request.onerror = () => reject(request.error);
 				});
+				const segments = stored.filter((segment) => segment.block > origin);
 				const read = performance.now();
 				const events = decode(segments.flatMap((segment) => segment.events)) as LogEvent<GameABI>[];
 				const decoded = performance.now();
-				await applyEventStream(reopened, processor, events, undefined, {
-					key: SYNC_CURSOR_KEY,
-					lastSync: lastSyncAt(block) as never,
-				});
+				if (events.length > 0) {
+					await applyEventStream(reopened, processor, events, undefined, {
+						key: SYNC_CURSOR_KEY,
+						lastSync: lastSyncAt(block) as never,
+					});
+				}
 				results.reload = {
-					readMs: +(read - reloadStarted).toFixed(1),
+					...(params.store === 'snapshots' ? {restoreMs: +restoredMs.toFixed(1), snapshotAt: origin} : {}),
+					readMs: +(read - reloadStarted - restoredMs).toFixed(1),
 					decodeMs: +(decoded - read).toFixed(1),
 					foldMs: +(performance.now() - decoded).toFixed(1),
 					logs: events.length,

@@ -22,7 +22,12 @@ const RATES = (process.env.RATES ?? '1,6').split(',').map(Number);
 
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
-const STORES = (process.env.STORES ?? 'indexeddb,memory,patch').split(',') as ('indexeddb' | 'memory' | 'patch')[];
+const STORES = (process.env.STORES ?? 'indexeddb,memory,patch,snapshots').split(',') as (
+	| 'indexeddb'
+	| 'memory'
+	| 'patch'
+	| 'snapshots'
+)[];
 
 for (const store of STORES) {
 	for (const rate of RATES) {
@@ -47,6 +52,7 @@ for (const store of STORES) {
 						what: 'per cycle: decode, fold through applyEventStream one block at a time, and the stream append per block',
 						medianMsPerCycle: +median(perCycle).toFixed(1),
 						lastTen: +median(perCycle.slice(-10)).toFixed(1),
+						saveMs: run.results.saveMs,
 						reloadMs: run.results.reloadMs,
 						reload: run.results.reload,
 						ranAt: new Date().toISOString(),
@@ -59,7 +65,7 @@ for (const store of STORES) {
 					);
 					// eslint-disable-next-line no-console
 					console.log(
-						`OFFLINE ${store} ${rate}x: ${summary.medianMsPerCycle} ms/cycle (last ten ${summary.lastTen}), reload ${summary.reloadMs} ms ${JSON.stringify(summary.reload ?? {})}`,
+						`OFFLINE ${store} ${rate}x: ${summary.medianMsPerCycle} ms/cycle (last ten ${summary.lastTen}), reload ${summary.reloadMs} ms ${JSON.stringify(summary.reload ?? {})} save ${summary.saveMs ?? '-'}`,
 					);
 				} finally {
 					await harness.dispose();
