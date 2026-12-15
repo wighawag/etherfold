@@ -1,5 +1,12 @@
 # @etherfold/state-store-patch
 
+## 0.2.5
+
+### Patch Changes
+
+- Updated dependencies [f5ee828]
+  - @etherfold/state-store@0.6.0
+
 ## 0.2.4
 
 ### Patch Changes

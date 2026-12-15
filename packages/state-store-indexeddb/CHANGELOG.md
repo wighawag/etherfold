@@ -1,5 +1,13 @@
 # @etherfold/state-store-indexeddb
 
+## 0.4.2
+
+### Patch Changes
+
+- Updated dependencies [f5ee828]
+  - @etherfold/state-store@0.6.0
+  - @etherfold/accessor@0.1.3
+
 ## 0.4.1
 
 ### Patch Changes
