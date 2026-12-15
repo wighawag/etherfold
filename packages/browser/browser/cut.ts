@@ -867,14 +867,18 @@ async function restartsAndResumesCase(params: Params, timings: Timing[]): Promis
 		// database, and what is being asserted is that the tab is TOLD rather than left
 		// waiting. A healthy claim on every engine lands in single-digit milliseconds.
 		new URL(
-			`./worker.js?db=${encodeURIComponent(database)}&fetch=4&holdAbove=103&report&claimWithin=5`,
+			// A fetch of several blocks is ONE write (`applyBlocksAtomically`), so the
+			// first fetch (100 to 103) lands blocks 100 and 102 together, and the host is
+			// killed writing the NEXT fetch's block 104: the case needs a write to have
+			// landed before the one it kills the host in. Nothing is held below the tip.
+			`./worker.js?db=${encodeURIComponent(database)}&fetch=4&holdAbove=105&report&claimWithin=5`,
 			import.meta.url,
 		),
 		(worker) => {
 			const life = lives++;
-			// The SUCCESSOR is let go at once. The first host is held below the tip so
-			// that it can be killed mid-fold; the one that replaces it has to be able to
-			// finish, and what is being asked of it is where it resumes FROM.
+			// The SUCCESSOR is let go at once (the first host is killed mid-fold, writing
+			// block 104, below); the one that replaces it has to be able to finish, and
+			// what is being asked of it is where it resumes FROM.
 			if (life > 0) worker.postMessage({fixture: 'release', gate: 'fetches'});
 			worker.addEventListener('message', (event) => {
 				const said = event.data as {
@@ -888,7 +892,7 @@ async function restartsAndResumesCase(params: Params, timings: Timing[]): Promis
 				if (said.fetched) fetched.push({life, ...said.fetched});
 				if (said.wrote === 'landed' && said.block !== undefined) landed.push({life, block: said.block});
 				// THE KILL: while a store write is in flight, and with a call in the air.
-				if (life === 0 && killed === undefined && said.wrote === 'starting' && (said.block ?? 0) >= 102) {
+				if (life === 0 && killed === undefined && said.wrote === 'starting' && (said.block ?? 0) >= 104) {
 					killed = said.block;
 					inFlight = indexer.progress().then(
 						() => 'answered',

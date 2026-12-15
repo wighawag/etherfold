@@ -132,7 +132,7 @@ test('a terminated worker restarts and resumes from the cursor', async ({page}, 
 		// terminated part way through applying a block, and the fold was nowhere near
 		// the tip when it happened.
 		expect(run.results.lives).toBe(2);
-		expect(run.results.killedWritingBlock).toBeGreaterThanOrEqual(102);
+		expect(run.results.killedWritingBlock).toBeGreaterThanOrEqual(104);
 		expect(run.results.landedBeforeDeath).not.toEqual([]);
 
 		// THE APP WAS TOLD, as an event and without asking: one death, the first in a
