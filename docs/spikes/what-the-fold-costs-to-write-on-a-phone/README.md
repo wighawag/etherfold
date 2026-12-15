@@ -46,6 +46,20 @@ For a chain that runs in the tab, the fold's state need not be durable: the stre
 | `offline-memory-per-cycle-150-android` | `MemoryStateStore` | per cycle | 15.5 | 14.7 | 2,247 |
 
 - The per-cycle figure is everything the page does for the indexed state: decoding, the processor, the store, and the stream append. Folding block by block pays that append (a `readwrite` transaction) 14 times a cycle, which is most of the 84 ms in memory.
-- A reload re-reads the stream (108 to 261 ms), DECODES it (2,009 to 2,530 ms) and re-folds it (130 to 183 ms). Decoding is viem's `decodeEventLog`, about 80 us a log on the phone, already preselected by `topic0` (`work/notes/findings/decoding-is-3x-faster-with-a-memoised-topic0-map.md`). So the reload grows with the logs the world has emitted: a world that is not too busy reloads in well under a second, and a long heavy game in a few seconds. A snapshot of the state at a save point, or a faster decoder for the game's fixed event shapes, would bound it; neither is built.
-- **Not `@etherfold/state-store-patch`.** The light store, made for small state, slows as the state grows: `offline-patch-150-6x` folds 96 ms a cycle at 6x on the desktop, rising to 177 by the end, and re-folds the same game in 9.8 s, against `MemoryStateStore`'s 31 ms and 0.26 s (`offline-memory-150-6x`).
+- A reload re-reads the stream (108 to 261 ms), DECODES it (2,009 to 2,530 ms) and re-folds it (130 to 183 ms): those phone figures are with viem's `decodeEventLog`, about 80 us a log, before the two changes below.
+- **Not `@etherfold/state-store-patch`.** The light store, made for small state, slows as the state grows: `offline-patch-150-6x` folds 96 ms a cycle at 6x on the desktop, rising to 177 by the end, and re-folds the same game in 9.8 s, against `MemoryStateStore`'s 0.26 s.
+
+### Bounding the reload: a decoder for fixed-size events, and snapshots
+
+Two changes, measured on this desktop (persistent Chromium profile; `offlineWorld.spec.ts`, 150 heavy cycles):
+
+| `results/` | decoder | snapshots | per cycle 1x / 6x | reload 1x / 6x | of which decoding 1x / 6x |
+| --- | --- | --- | --: | --: | --: |
+| `offline-memory-viem-decode-150-*` | viem | none | 4.5 / 30.7 | 426 / 2,488 | 324 / 2,065 |
+| `offline-memory-150-*` | static fast path | none | 2.2 / 13.5 | 175 / 815 | 58 / 336 |
+| `offline-snapshots-150-*` | static fast path | at the last block | 2.2 / 13.4 | 80 / 284 | 0 / 0 |
+
+- **The decoder.** An event whose inputs are all named fixed-size words (`address`, `bool`, `uintN`, `intN`, `bytesN`) is decoded by slicing its topics and data (`packages/core/src/internal/decoding/staticDecoder.ts`), with exactly viem's answer, and viem is left for everything else; viem re-hashed the event's signature for every log. Decoding drops five to six times, which also halves the fold's cost per cycle in memory, since every fetch decodes too.
+- **Snapshots** (`createBrowserStateStore(..., {backend: 'memory', snapshots})`): the state saved to IndexedDB every `everyBlocks` blocks, behind the fold. A reload installs it (`restoreMs`: 18 ms at 1x, 107 at 6x) and re-folds only the blocks after it. The table's runs save at the last block (`saveSnapshot()`, a save point), so nothing is re-folded; between saves, a reload re-folds up to `everyBlocks` blocks, at the per-block cost of the row above. A save of the whole 150-cycle state (about 10,650 rows) costs 35 ms at 1x and 191 at 6x, off the fold's critical path. What remains of the reload is reading the stored stream (62 ms at 1x, 176 at 6x), which the stream cache reads whole.
+
 - What it gives up: a memory store is one tab's. A reader in another tab cannot open it (an app with the tab election's readers reading the store directly would see nothing), and the state is rebuilt on every load. For a chain that lives in one tab, both are already true of the chain.
