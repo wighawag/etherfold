@@ -1,5 +1,14 @@
 # @etherfold/processor-entities
 
+## 0.6.1
+
+### Patch Changes
+
+- Updated dependencies [ac0b0b0]
+- Updated dependencies [ac0b0b0]
+  - @etherfold/core@0.13.1
+  - @etherfold/state-store@0.8.0
+
 ## 0.6.0
 
 ### Minor Changes
