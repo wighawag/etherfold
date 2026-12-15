@@ -96,6 +96,7 @@ test('a tab starts, stops and reconfigures the indexer across the port', async (
 			'reconfigure',
 			'startIndexing',
 			'stopIndexing',
+			'wake',
 		]);
 	} finally {
 		await harness.dispose();

@@ -82,7 +82,7 @@ indexer.onStateMoved((moved) => {
 });
 ```
 
-The host starts folding as soon as it exists. `startIndexing()` / `stopIndexing()` turn the driver off and on from the tab (a stopped host still answers reads), `reconfigure({source})` folds a new source in a generation beside the live one, and `checkTxInclusion(...)` answers the optimistic-update question. A worker the browser evicts is an expected event with a defined outcome: the port TELLS you (`onHostDeath`), rejects every call in flight with an `IndexerHostDiedError` rather than hanging, starts another host, and the fold resumes from the cursor.
+The host starts folding as soon as it exists. `startIndexing()` / `stopIndexing()` turn the driver off and on from the tab (a stopped host still answers reads), `wake()` tells it a new head exists so it folds now instead of finishing its rest at the tip (for a chain the app controls, call it after each receipt; a wake during a cycle is not lost and many cost one more cycle), `reconfigure({source})` folds a new source in a generation beside the live one, and `checkTxInclusion(...)` answers the optimistic-update question. A worker the browser evicts is an expected event with a defined outcome: the port TELLS you (`onHostDeath`), rejects every call in flight with an `IndexerHostDiedError` rather than hanging, starts another host, and the fold resumes from the cursor.
 
 `createProgressReadable(indexer)` is the small reactive wrapper over the pushed progress, for the app that just wants a progress bar.
 

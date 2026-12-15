@@ -487,6 +487,28 @@ export type PortCases = {
 	 */
 	readonly stopIndexing: {readonly request: undefined; readonly response: HostProgress};
 	/**
+	 * THERE IS A NEW HEAD: stop resting at the tip and fold now.
+	 *
+	 * For a chain the app CONTROLS (a node in the tab, a node in the app, a local
+	 * dev chain), where the tab learns of a block the moment it is mined, because it
+	 * just got the receipt. Without it the driver finds the block on its next tip
+	 * poll, which is `tipIntervalInSeconds` (four by default) after the last one, and
+	 * a board that waits on the fold waits that long (conquest-bootstrap-spikes,
+	 * spike 8 and spike 11 Q6: 3.9 s of lag with the default rest, 9 to 16 ms woken).
+	 *
+	 * A HINT and never an advance: the driver still decides what a cycle fetches and
+	 * whether to rest after it, so this is not the advance-by-one-step case the note
+	 * above refuses. A wake arriving MID-CYCLE is remembered, and the next rest is
+	 * skipped once, because the block it announces may have been mined after that
+	 * cycle asked for the tip. Any number of wakes during one cycle cost ONE more
+	 * cycle, so waking on every receipt is safe. A host that is not indexing, or that
+	 * is reading for another tab's leader, ignores it.
+	 *
+	 * Answered with nothing, and sent without waiting for anything: the answer comes
+	 * back as soon as the hint is recorded, not when the fold lands.
+	 */
+	readonly wake: {readonly request: undefined; readonly response: undefined};
+	/**
 	 * THIS TAB IS LETTING GO: quiet the host if nothing else holds it, and say
 	 * whether it did.
 	 *

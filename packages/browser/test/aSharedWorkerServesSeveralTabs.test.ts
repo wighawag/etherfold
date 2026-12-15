@@ -536,6 +536,7 @@ describe('a SharedWorker serving several tabs from one host', () => {
 				'reconfigure',
 				'startIndexing',
 				'stopIndexing',
+				'wake',
 			]);
 		} finally {
 			host.dispose();

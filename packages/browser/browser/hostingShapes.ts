@@ -246,7 +246,7 @@ export const hostingShapeCases: readonly HostingShapeCase[] = [
 	},
 	{
 		group: 'the port surface',
-		name: 'hands the tab the same fourteen verbs, and nothing that could write',
+		name: 'hands the tab the same fifteen verbs, and nothing that could write',
 		async run(port) {
 			same('the port surface', Object.keys(port).sort(), [
 				'checkTxInclusion',
@@ -263,6 +263,7 @@ export const hostingShapeCases: readonly HostingShapeCase[] = [
 				'reconfigure',
 				'startIndexing',
 				'stopIndexing',
+				'wake',
 			]);
 			const surface = port as unknown as Record<string, unknown>;
 			for (const mutating of ['applyBlock', 'revertTo', 'writeCursor', 'clearCursor', 'prune', 'token']) {

@@ -128,6 +128,7 @@ const PORT_SURFACE = [
 	'reconfigure',
 	'startIndexing',
 	'stopIndexing',
+	'wake',
 ];
 
 test('two tabs attached to one SharedWorker read one fold, and both are pushed its progress', async ({

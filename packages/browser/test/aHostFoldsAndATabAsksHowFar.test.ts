@@ -154,6 +154,7 @@ describe('an indexer hosted behind a port', () => {
 				'reconfigure',
 				'startIndexing',
 				'stopIndexing',
+				'wake',
 			]);
 			const surface = port as unknown as Record<string, unknown>;
 			for (const mutating of ['applyBlock', 'revertTo', 'writeCursor', 'clearCursor', 'prune', 'token']) {

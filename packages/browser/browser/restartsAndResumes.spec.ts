@@ -193,6 +193,7 @@ test('a terminated worker restarts and resumes from the cursor', async ({page}, 
 			'reconfigure',
 			'startIndexing',
 			'stopIndexing',
+			'wake',
 		]);
 	} finally {
 		await harness.dispose();

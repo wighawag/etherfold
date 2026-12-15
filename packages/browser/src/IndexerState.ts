@@ -977,6 +977,13 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 	// code, but its own test tooling puts node's typings in scope, and the handle is
 	// only ever passed back to `clearTimeout`, which takes either.
 	let indexingTimeout: ReturnType<typeof setTimeout> | undefined;
+	/**
+	 * A new head was announced while a cycle was in flight, so the next rest is
+	 * skipped once (see `wakeAutoIndexing`).
+	 */
+	let headAnnounced = false;
+	/** The loop is waiting out the pause after a retryable failure, which a head does not end. */
+	let retryPending = false;
 	let autoIndexingInterval: number = 4;
 
 	/**
@@ -2048,6 +2055,8 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 			// STOPPED, and it was only ever cleared on dispose, so a restarted loop reported
 			// a moving phase with a stale failure still attached to it.
 			hostFailure = undefined;
+			// a head announced to the PREVIOUS loop is not this one's to act on
+			headAnnounced = false;
 			_auto_index();
 			return true;
 		} else {
@@ -2065,9 +2074,34 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 	 */
 	function kickAutoIndexing(): void {
 		if (!$syncing.autoIndexing) return;
+		// A cycle in flight still holds the id of the timer that STARTED it, so the id
+		// alone cannot say "resting": re-arming here would start a second cycle beside
+		// the running one. That cycle re-arms on its own when it lands.
+		if (cycling) return;
 		if (indexingTimeout === undefined) return;
 		clearTimeout(indexingTimeout);
 		indexingTimeout = setTimeout(_auto_index, 1);
+	}
+
+	/**
+	 * THERE IS A NEW HEAD (the port's `wake` case, and `wake` on this hook): end the
+	 * rest now, or, when a cycle is in flight, skip the rest after it once.
+	 *
+	 * The second half is what `kickAutoIndexing` does not need and a head does: a
+	 * generation added mid-cycle is seen by that cycle, while a block mined after the
+	 * cycle asked for the tip is not, and resting on it would sit out a whole
+	 * interval with a block to fold. Many wakes during one cycle are one flag.
+	 */
+	function wakeAutoIndexing(): void {
+		if (!$syncing.autoIndexing) return;
+		// the RETRY pause after a failure is not cut short: a failing loop would
+		// otherwise retry once per receipt instead of once per interval, as the worker
+		// host's does not either. The head is remembered for the cycle the retry runs.
+		if (cycling || retryPending) {
+			headAnnounced = true;
+			return;
+		}
+		kickAutoIndexing();
 	}
 
 	function stopAutoIndexing(): boolean {
@@ -2238,12 +2272,15 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 	 * drives the loop by hand asks for -- so this is beside it rather than inside it.
 	 */
 	function _auto_index(): void {
-		cycling = _auto_index_cycle().finally(() => {
-			cycling = undefined;
+		const run: Promise<void> = _auto_index_cycle().finally(() => {
+			// only its OWN record: the cycle clears it itself once its rest is armed
+			if (cycling === run) cycling = undefined;
 		});
+		cycling = run;
 	}
 
 	async function _auto_index_cycle() {
+		retryPending = false;
 		setSyncing({autoIndexing: true});
 		publishToPort();
 		// The container this cycle drives: one let go of while the cycle was in flight (a
@@ -2275,7 +2312,13 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 			// host's cannot disagree about it. What stays here is the part that is
 			// genuinely this driver's: the rest is a re-armed TIMER rather than an awaited
 			// promise, which is why `kickAutoIndexing` exists to bring it forward.
-			if (pacingAfterCycle(indexer, cursorsBefore).rest) {
+			const announced = headAnnounced;
+			headAnnounced = false;
+			// the cycle's work is done: from here a wake or a kick must meet the TIMER
+			// being armed, not a cycle in flight (the promise is only cleared a microtask
+			// later, in `_auto_index`)
+			cycling = undefined;
+			if (pacingAfterCycle(indexer, cursorsBefore).rest && !announced) {
 				// everything this container holds is level (or nothing moved): let's wait
 				indexingTimeout = setTimeout(_auto_index, autoIndexingInterval * 1000);
 			} else {
@@ -2323,6 +2366,8 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 				return;
 			}
 			namedLogger.error('ERROR, retry in 1 seconds', err);
+			cycling = undefined;
+			retryPending = true;
 			indexingTimeout = setTimeout(_auto_index, autoIndexingInterval * 1000);
 			return;
 		}
@@ -2434,6 +2479,7 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 			await startAutoIndexing(autoIndexingInterval);
 			return hostProgress();
 		},
+		wake: wakeAutoIndexing,
 		async stopIndexing(): Promise<HostProgress> {
 			stopAutoIndexing();
 			// AWAITED rather than signalled, which is the whole of the promise this call
@@ -2694,6 +2740,15 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		indexMoreAndCatchupIfNeeded,
 		startAutoIndexing,
 		stopAutoIndexing,
+		/**
+		 * THERE IS A NEW HEAD: fold now instead of finishing the rest at the tip.
+		 *
+		 * For a chain the app controls, called after each receipt (see
+		 * `IndexerPort.wake`, which reaches this same function on this shape). Does
+		 * nothing unless auto-indexing is on; a call during a cycle skips the rest
+		 * after it once.
+		 */
+		wake: wakeAutoIndexing,
 		reset,
 		dispose,
 		/**

@@ -226,6 +226,12 @@ export type IndexerHost<ABI extends Abi = any, ProcessResultType = any, Processo
 	 */
 	stopIndexing(): Promise<HostProgress>;
 	/**
+	 * THERE IS A NEW HEAD: the same call the `wake` case serves, for an entry point
+	 * that learns of blocks itself (a node running in this worker, say) rather than
+	 * through a tab.
+	 */
+	wake(): void;
+	/**
 	 * TAKE THE PROCESSOR THIS WORKER'S OWN DEV SERVER JUST HANDED IT, folding it
 	 * BESIDE the live generation: the guide's hot-reload axis one, where the fold
 	 * runs in a worker.
@@ -664,6 +670,15 @@ export function serveIndexerHost<ABI extends Abi, ProcessResultType, ProcessorCo
 	let driving: Promise<void> | undefined;
 	/** Cut short whatever the driver is RESTING on, so a stop does not wait out a tip interval. */
 	let wakeFromRest: (() => void) | undefined;
+	/** Cut short the TIP rest only, which is what a new head is a reason to end (`wake`). */
+	let wakeFromTipRest: (() => void) | undefined;
+	/**
+	 * A new head was announced while no tip rest was running, so the NEXT tip rest
+	 * is skipped once: the head may have been mined after the cycle in flight asked
+	 * for the tip, and resting on it would sit out a whole interval with a block to
+	 * fold.
+	 */
+	let headAnnounced = false;
 	/** The container, opened ONCE and held open across a stop. See `openContainer`. */
 	let opening: Promise<Indexer<ABI, ProcessResultType>> | undefined;
 	/** The reconfigures, run one after another in arrival order. See `reconfigure`. */
@@ -788,16 +803,38 @@ export function serveIndexerHost<ABI extends Abi, ProcessResultType, ProcessorCo
 	 * honoured, for no reason: nothing is in flight during either, so there is
 	 * nothing to let land.
 	 */
-	function rest(seconds: number): Promise<void> {
+	function rest(seconds: number, atTip = false): Promise<void> {
+		if (atTip && headAnnounced) {
+			headAnnounced = false;
+			return Promise.resolve();
+		}
 		return new Promise<void>((resolve) => {
 			const finish = () => {
 				clearTimeout(timer);
 				wakeFromRest = undefined;
+				wakeFromTipRest = undefined;
 				resolve();
 			};
 			const timer = setTimeout(finish, seconds * 1000);
 			wakeFromRest = finish;
+			// the retry pause is deliberately NOT woken by a head: a host that is failing
+			// would otherwise retry once per receipt instead of once a second.
+			if (atTip) wakeFromTipRest = finish;
 		});
+	}
+
+	/**
+	 * A NEW HEAD EXISTS (the `wake` case): end the tip rest now, or, when a cycle is
+	 * in flight, skip the next one.
+	 *
+	 * Ignored where nothing is driving: a stopped host is not asked to start by a
+	 * block, and a reader's leader is in another tab. Many wakes in one cycle are one
+	 * flag, so they cost one more cycle and never a cycle each.
+	 */
+	function wake(): void {
+		if (disposed || stopRequested || !indexing || role === 'reader') return;
+		if (wakeFromTipRest) wakeFromTipRest();
+		else headAnnounced = true;
 	}
 
 	function progress(): HostProgress {
@@ -1092,7 +1129,7 @@ export function serveIndexerHost<ABI extends Abi, ProcessResultType, ProcessorCo
 			if (shouldRest) {
 				// An advance straight away would be an `eth_blockNumber` per turn of the
 				// event loop against a provider a browser user is rate-limited on.
-				await rest(tipInterval);
+				await rest(tipInterval, true);
 			}
 		}
 	}
@@ -1174,6 +1211,8 @@ export function serveIndexerHost<ABI extends Abi, ProcessResultType, ProcessorCo
 		// two are read together and only one of them was being reset.
 		failure = undefined;
 		indexing = true;
+		// a head announced to the PREVIOUS driver is not this one's to act on
+		headAnnounced = false;
 		publish();
 		driving = drive();
 		return progress();
@@ -1415,6 +1454,7 @@ export function serveIndexerHost<ABI extends Abi, ProcessResultType, ProcessorCo
 		progress,
 		startIndexing,
 		stopIndexing,
+		wake,
 		// The ABI is NARROWED here and nowhere else. The envelope is not generic -- the
 		// same reason the rows it carries are not -- and a tab and its host come out of
 		// ONE build (see the envelope's note on why there is no protocol version), so
@@ -1450,6 +1490,7 @@ export function serveIndexerHost<ABI extends Abi, ProcessResultType, ProcessorCo
 		progress,
 		startIndexing,
 		stopIndexing,
+		wake,
 		reconfigureFromHotUpdate: reconfigureFromHotUpdateHere,
 		dispose() {
 			disposed = true;
