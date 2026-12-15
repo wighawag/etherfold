@@ -1,5 +1,14 @@
 # @etherfold/processor-sqlite
 
+## 0.2.7
+
+### Patch Changes
+
+- Updated dependencies [f5ee828]
+  - @etherfold/processor-entities@0.5.0
+  - @etherfold/core@0.13.0
+  - @etherfold/state-store-sqlite@0.5.2
+
 ## 0.2.6
 
 ### Patch Changes
