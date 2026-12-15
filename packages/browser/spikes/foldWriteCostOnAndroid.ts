@@ -21,7 +21,7 @@ import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {chromium} from '@playwright/test';
+import {chromium, type Page} from '@playwright/test';
 import {buildBundle, mountHarness, startServer} from 'playwright-browser-harness';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -35,25 +35,27 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
 const outdir = mkdtempSync(join(tmpdir(), 'fold-write-cost-android-'));
-await buildBundle({cut: join(HERE, 'foldGrowth.cut.ts'), outdir});
-const server = await startServer({root: outdir, coi: false});
+let server: Awaited<ReturnType<typeof startServer>> | undefined;
 try {
+	await buildBundle({cut: join(HERE, 'foldGrowth.cut.ts'), outdir});
+	server = await startServer({root: outdir, coi: false});
+	const url = server.url;
 	adb('reverse', `tcp:${server.port}`, `tcp:${server.port}`);
-	adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', server.url, 'com.android.chrome');
+	adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', url, 'com.android.chrome');
 	await sleep(4000);
 	adb('forward', `tcp:${DEVTOOLS_PORT}`, 'localabstract:chrome_devtools_remote');
 	const browser = await chromium.connectOverCDP(`http://127.0.0.1:${DEVTOOLS_PORT}`);
+	let page: Page | undefined;
 	try {
-		let page;
 		for (let attempt = 0; attempt < 30 && !page; attempt++) {
 			page = browser
 				.contexts()
 				.flatMap((context) => context.pages())
-				.find((candidate) => candidate.url().startsWith(server.url));
+				.find((candidate) => candidate.url().startsWith(url));
 			if (!page) await sleep(1000);
 		}
-		if (!page) throw new Error(`Chrome on the phone never showed ${server.url}`);
-		const harness = await mountHarness(page, {prebuilt: {outdir, serverUrl: server.url}});
+		if (!page) throw new Error(`Chrome on the phone never showed ${url}`);
+		const harness = await mountHarness(page, {prebuilt: {outdir, serverUrl: url}});
 		const run = await harness.run({phase: 'once', params: {mode: 'fold', cycles, countRequests: true}});
 		if (run.errors.length) throw new Error(run.errors.join('\n'));
 		const perCycle = (run.results.perCycle as number[]).slice(1);
@@ -79,17 +81,23 @@ try {
 		console.log(
 			`WRITE ${label} ${summary.device}: ${summary.medianMsPerCycle} ms/cycle (first ten ${summary.firstTen}, last ten ${summary.lastTen}), ${summary.medianRequestsPerCycle} requests, ${summary.medianRoundTripsPerCycle} round trips`,
 		);
-		await page.close();
 	} finally {
+		// the tab is closed on every way out, so a failed run leaves nothing on the phone
+		await page?.close().catch(() => undefined);
 		await browser.close();
 	}
 } finally {
-	try {
-		adb('forward', '--remove', `tcp:${DEVTOOLS_PORT}`);
-		adb('reverse', '--remove', `tcp:${server.port}`);
-	} catch {
-		// the phone went away: nothing left to remove
+	// each removal on its own: one that was never set must not keep the other
+	for (const removal of [
+		['forward', '--remove', `tcp:${DEVTOOLS_PORT}`],
+		...(server ? [['reverse', '--remove', `tcp:${server.port}`]] : []),
+	]) {
+		try {
+			adb(...removal);
+		} catch {
+			// never set, or the phone went away: nothing to remove
+		}
 	}
-	await server.close();
+	await server?.close();
 	rmSync(outdir, {recursive: true, force: true});
 }

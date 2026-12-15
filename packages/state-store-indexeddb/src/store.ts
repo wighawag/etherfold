@@ -7,7 +7,6 @@ import {
 	boundedListing,
 	decodeFieldValues,
 	encodeFieldValues,
-	entityKey,
 	idValues,
 	mustGet,
 	normalizeBlockHash,
@@ -369,7 +368,8 @@ export class IndexedDBStateStore implements StateStoreBackend {
 			// checked AND encoded before the transaction opens: a semantic field is
 			// held in its canonical encoding (ADR-0098) and decoded on the way out.
 			const stored = mutation.type === 'upsert' ? encodeFieldValues(entity, mutation.values) : undefined;
-			return {mutation, entity, key: rowKey(entity, mutation.id), name: entityKey(entity, mutation.id), id, stored};
+			const key = rowKey(entity, mutation.id);
+			return {mutation, entity, key, name: keyIdentity(key), id, stored};
 		});
 
 		const db = await this.database();
@@ -1016,6 +1016,22 @@ function upgrade(db: IDBDatabase, _transaction: IDBTransaction, oldVersion: numb
 		const blocks = db.createObjectStore(BLOCKS, {keyPath: 'number'});
 		blocks.createIndex(HASH_INDEX, 'hash', {unique: true});
 	}
+}
+
+/**
+ * One string per distinct IndexedDB KEY, built from the key itself (its UTF-8 id
+ * bytes) rather than from the id strings, so two ids IndexedDB stores under one
+ * key (strings differing only in lone surrogates encode alike) are one row here too.
+ */
+function keyIdentity(key: readonly IDBValidKey[]): string {
+	// one char per byte: cheap, and two keys are the same string exactly when IndexedDB
+	// compares them equal ('/' cannot be confused, since every part is length-prefixed)
+	return key
+		.map((part) => {
+			const text = part instanceof Uint8Array ? String.fromCharCode(...part) : String(part);
+			return `${text.length}:${text}`;
+		})
+		.join('/');
 }
 
 /** The seam record the revert sequence is kept under (`SeamRecordKey`, `@etherfold/state-store`). */

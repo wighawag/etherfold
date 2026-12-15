@@ -13,7 +13,7 @@ import {freshDatabaseName} from './utils/database.js';
  * process and back before its first write, which on a phone is most of what a
  * fold costs (conquest-bootstrap-spikes spike 11 Q6;
  * `packages/browser/spikes/foldWriteCost.spec.ts`: 22 trips a block on spike 8's
- * board, 130 ms a cycle at 6x CPU throttling, against 2 trips and 48 ms). The
+ * board, 146 ms a cycle at 6x CPU throttling, against 2 trips and 63 ms). The
  * answers are asserted here only where the batching could change them: a key
  * touched twice in one block, and a refusal that must leave the store untouched.
  */
