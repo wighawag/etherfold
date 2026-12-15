@@ -31,10 +31,10 @@ let counter = 0;
 const fresh = () => `memory-snapshot-${counter++}-${Math.random().toString(36).slice(2, 8)}`;
 
 /** The hook over a memory store with snapshots, recording which blocks it folds. */
-async function aTab(definition: EntityProcessor<TestABI>, names: {snapshots: string; stream: string}) {
+async function aTab(definition: EntityProcessor<TestABI>, names: {snapshots: string; stream: string}, everyBlocks = 1) {
 	const memory = await createMemoryStateStore(definition.entities, {
 		finalityDepth: FINALITY,
-		snapshots: {databaseName: names.snapshots, everyBlocks: 1},
+		snapshots: {databaseName: names.snapshots, everyBlocks},
 	});
 	const claimed = await openForWriting(memory);
 	const folded: number[] = [];
@@ -156,5 +156,45 @@ describe('a memory store restores its snapshot', () => {
 		});
 		await probe.migrate();
 		expect((probe as unknown as {snapshotOrigin?: number}).snapshotOrigin).toBe(100);
+	});
+	it('drops a saved snapshot a revert reaches below, so a load re-folds the stream instead', async () => {
+		const names = {snapshots: fresh(), stream: fresh()};
+		const definition = applyingProcessor();
+		const memory = await createMemoryStateStore(definition.entities, {
+			snapshots: {databaseName: names.snapshots, everyBlocks: 1_000},
+		});
+		await memory.migrate();
+		const claimed = await openForWriting(memory);
+		const cursor = (block: number) => ({key: 'sync', value: `at ${block}`});
+		for (const block of [100, 101, 102]) {
+			await claimed.applyBlock({number: block, hash: `0x${block.toString(16)}`, timestamp: block}, [], cursor(block));
+		}
+		await memory.saveSnapshot();
+		const probe = () =>
+			createMemoryStateStore(definition.entities, {snapshots: {databaseName: names.snapshots}}).then(async (one) => {
+				await one.migrate();
+				return (one as unknown as {snapshotOrigin?: number}).snapshotOrigin;
+			});
+		expect(await probe()).toBe(102);
+		// a reorg takes block 102 back: the snapshot cut there is of a dead branch
+		await claimed.revertTo(101);
+		expect(await probe()).toBeUndefined();
+	});
+
+	it('drops the snapshot of another fold once the indexer discarded it', async () => {
+		const names = {snapshots: fresh(), stream: fresh()};
+		const first = await aTab(processorVariant({countBy: 1}), names);
+		await indexToTip(first.indexer as never);
+		await first.memory.saveSnapshot();
+		first.indexer.dispose();
+		const {createStore, get} = await import('idb-keyval');
+		const saved = () => get('latest', createStore(names.snapshots, 'snapshot'));
+		expect(await saved()).toBeDefined();
+		// loaded by an edited fold, which discards it when it loads (and saves no
+		// snapshot of its own in this run, its interval being long)
+		const reloaded = await aTab(editedProcessorVariant({countBy: 10}), names, 1_000);
+		await indexToTip(reloaded.indexer as never);
+		expect(await saved()).toBeUndefined();
+		reloaded.indexer.dispose();
 	});
 });

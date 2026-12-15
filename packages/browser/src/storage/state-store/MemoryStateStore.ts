@@ -176,6 +176,7 @@ export async function createMemoryStateStore(
 		if (epoch !== revertEpoch) {
 			// ...and one that landed WHILE it was written: take the write back, so a load
 			// re-folds the stream rather than installing an abandoned branch
+			savedAt = undefined;
 			await del(SNAPSHOT_KEY, keyval);
 			return;
 		}
@@ -190,6 +191,20 @@ export async function createMemoryStateStore(
 		if (cut - (countFrom ?? firstApplied! - 1) < everyBlocks) return;
 		// behind the fold: its failure is logged (by `queueSave`), never thrown at a block
 		queueSave().catch(() => undefined);
+	}
+
+	/** Delete the saved snapshot, after any save in flight; a failure is logged, never thrown. */
+	function forget(): Promise<void> {
+		const store = keyval;
+		if (!store) return Promise.resolve();
+		const run: Promise<void> = (saving ?? Promise.resolve())
+			.then(() => del(SNAPSHOT_KEY, store))
+			.catch((error) => namedLogger.error(`the in-memory state's saved snapshot could not be deleted`, error))
+			.finally(() => {
+				if (saving === run) saving = undefined;
+			});
+		saving = run;
+		return run;
 	}
 
 	/** Run a save after any in flight; the answer rejects if THIS save failed. */
@@ -215,9 +230,11 @@ export async function createMemoryStateStore(
 			countFrom = saved.takenAt.number;
 		} catch (error) {
 			// an unreadable snapshot (or storage that is not there) costs a re-fold from
-			// the stream, never a wrong state
+			// the stream, never a wrong state, and is dropped so the next load does not
+			// try it again
 			namedLogger.warn(`the saved snapshot of the in-memory state could not be installed; re-folding instead`, error);
 			await aware.revertTo(-1);
+			await forget();
 			tip = undefined;
 			savedAt = undefined;
 			countFrom = undefined;
@@ -263,9 +280,10 @@ export async function createMemoryStateStore(
 			if (countFrom !== undefined && countFrom > keepUpTo) countFrom = undefined;
 			if (savedAt !== undefined && savedAt > keepUpTo) {
 				// the saved snapshot is of a branch this revert took back: a load must not
-				// install it (with no snapshot it re-folds the stream instead)
+				// install it (with no snapshot it re-folds the stream instead). Ordered with
+				// the saves, and a storage failure is logged, never thrown at the revert.
 				savedAt = undefined;
-				if (keyval) await del(SNAPSHOT_KEY, keyval);
+				await forget();
 			}
 		},
 		saveSnapshot(): Promise<void> {
