@@ -3,6 +3,7 @@ import type {Accessor, ChildrenQuery, FindQuery} from '@etherfold/accessor';
 import {createSnapshot, openAndBootstrap} from '@etherfold/processor-entities';
 import {openForReading, openForWriting, type QueryReads, type StateStoreBackend} from '@etherfold/state-store';
 import {IndexedDBStateStore} from '@etherfold/state-store-indexeddb';
+import {createMemoryStateStore} from '@etherfold/browser';
 import {describe, expect, it} from 'vitest';
 import {block, hashOf} from '../src/conformance/fixtures.js';
 import {
@@ -64,6 +65,12 @@ const BACKENDS: Record<string, () => Promise<Store>> = {
 		const store = new IndexedDBStateStore(DECLARATIONS, {
 			databaseName: `pinned-to-a-hash-${Math.random().toString(36).slice(2, 10)}`,
 		});
+		await store.migrate();
+		return store as unknown as Store;
+	},
+	// the store an offline world keeps its fold in, counting its reverts in memory
+	memory: async () => {
+		const store = await createMemoryStateStore(DECLARATIONS);
 		await store.migrate();
 		return store as unknown as Store;
 	},

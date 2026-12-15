@@ -17,6 +17,7 @@ import type {
 	StoredLogEvent,
 } from '../../types.js';
 import {normalizeAddress} from '../utils/address.js';
+import {compileStaticDecoder, type StaticDecoder} from './staticDecoder.js';
 import {UnlessCancelledFunction} from '../utils/promises.js';
 
 /**
@@ -502,6 +503,18 @@ export class LogEventFetcher<ABI extends Abi> extends RangeLogFetcher {
 	 * every input still reaches a call that existed before, and a hit reaches the
 	 * same member with the same decoder.
 	 */
+	/** One compiled decoder per event, or `null` for an event with an input it does not handle. */
+	private readonly staticDecoders = new Map<AbiEvent, StaticDecoder | null>();
+
+	private staticDecoderOf(event: AbiEvent): StaticDecoder | undefined {
+		let decoder = this.staticDecoders.get(event);
+		if (decoder === undefined) {
+			decoder = compileStaticDecoder(event) ?? null;
+			this.staticDecoders.set(event, decoder);
+		}
+		return decoder ?? undefined;
+	}
+
 	private decodeOnto(event: NumberifiedLog): void {
 		// the predicate the CONSTRUCTOR refused on, not a second reading of the same
 		// question: the merged list is only unambiguous where this is true (ADR-0061)
@@ -523,6 +536,15 @@ export class LogEventFetcher<ABI extends Abi> extends RangeLogFetcher {
 			? undefined
 			: this.abiEventPerAddressAndTopic.get(preselectionKey(event.address, event.topics[0]));
 		let parsed: DecodeEventLogReturnType<AbiEvent[]> | null = null;
+		// THE STATIC FAST PATH, for a preselected event whose inputs are all words: the
+		// same answer viem gives, without viem re-hashing the event's signature for every
+		// log (`staticDecoder.ts`). It declines anything it could answer differently.
+		const fast = preselected && this.staticDecoderOf(preselected)?.(event.topics, event.data);
+		if (fast) {
+			(event as ParsedLogEvent<ABI>).args = fast.args as any;
+			(event as ParsedLogEvent<ABI>).eventName = fast.eventName as ParsedLogEvent<ABI>['eventName'];
+			return;
+		}
 		try {
 			parsed = decodeEventLog({
 				abi: preselected ? [preselected] : correspondingABI,

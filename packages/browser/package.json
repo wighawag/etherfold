@@ -39,6 +39,7 @@
 	},
 	"dependencies": {
 		"@eip-1193/over-port": "^0.2.0",
+		"@etherfold/accessor": "workspace:*",
 		"@etherfold/core": "workspace:*",
 		"@etherfold/state-store": "workspace:*",
 		"@etherfold/state-store-indexeddb": "workspace:*",

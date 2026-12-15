@@ -117,6 +117,7 @@ export {simple_hash} from '@etherfold/core';
 export type {GenerationContext} from '@etherfold/core';
 // where a browser deployment's state lives (the storage seam)
 export * from './storage/state-store/BrowserStateStore.js';
+export * from './storage/state-store/MemoryStateStore.js';
 export * from './storage/keyval.js';
 export * from './storage/stream/OnIndexedDB.js';
 // which generations this indexer holds, and which one answers reads

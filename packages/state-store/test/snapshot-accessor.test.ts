@@ -122,14 +122,16 @@ function accessorOf(store: {accessor?: (options?: never) => unknown}, options?: 
 }
 
 describe('a snapshot-aware store and the query layer', () => {
-	it('offers no accessor and no tip when the store underneath has neither', async () => {
+	it('offers no accessor when the store underneath has none, and forwards the query reads it has', async () => {
+		// the reference store has the query reads (`QueryReads`) and no accessor: a host
+		// composes one from its rows (`rowsAccessor` in `@etherfold/accessor`)
 		const store = await openSnapshotAware(new MemoryStateStore(DECLARATIONS));
 		expect(typeof store.accessor).not.toBe('function');
-		expect(typeof store.tip).not.toBe('function');
-		// and so neither does the claimed handle over it
+		expect(typeof store.tip).toBe('function');
+		// and so does the claimed handle over it
 		const claimed = (await openForWriting(store)) as {accessor?: unknown; tip?: unknown};
 		expect(typeof claimed.accessor).not.toBe('function');
-		expect(typeof claimed.tip).not.toBe('function');
+		expect(typeof claimed.tip).toBe('function');
 	});
 
 	it('reads the tip from the store underneath', async () => {

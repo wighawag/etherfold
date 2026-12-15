@@ -32,7 +32,7 @@ const cycles = Number(process.argv[3] ?? '60');
  * The fourth argument: `batch` folds each cycle's 14 blocks in one transaction, as
  * a fold catching up applies a range; `offline-<store>` runs `offlineWorld.cut.ts`
  * instead (the real decode and processor, the stream append, and a reload), with
- * `<store>` one of `indexeddb`, `memory`, `patch`, and `-per-cycle` after it to
+ * `<store>` one of `indexeddb`, `memory`, `patch`, `snapshots`, and `-per-cycle` after it to
  * fetch and fold once per cycle (a host woken when the cycle ends).
  */
 const mode = process.argv[4] ?? '';
@@ -90,7 +90,13 @@ try {
 			firstTen: +median(perCycle.slice(0, 10)).toFixed(1),
 			lastTen: +median(perCycle.slice(-10)).toFixed(1),
 			...(offline
-				? {store: offline, foldedPerCycle: foldPerCycle, reloadMs: run.results.reloadMs, reload: run.results.reload}
+				? {
+						store: offline,
+						foldedPerCycle: foldPerCycle,
+						saveMs: run.results.saveMs,
+						reloadMs: run.results.reloadMs,
+						reload: run.results.reload,
+					}
 				: {
 						medianRequestsPerCycle: median((run.results.requestsPerCycle as number[]).slice(1)),
 						medianRoundTripsPerCycle: median((run.results.roundTripsPerCycle as number[]).slice(1)),
@@ -101,7 +107,7 @@ try {
 		mkdirSync(RESULTS, {recursive: true});
 		writeFileSync(join(RESULTS, `${label}-android.json`), `${JSON.stringify(summary, null, 2)}\n`);
 		console.log(
-			`WRITE ${label} ${summary.device}: ${summary.medianMsPerCycle} ms/cycle (first ten ${summary.firstTen}, last ten ${summary.lastTen}) ${JSON.stringify(offline ? {reloadMs: run.results.reloadMs, reload: run.results.reload} : {requests: median((run.results.requestsPerCycle as number[]).slice(1)), roundTrips: median((run.results.roundTripsPerCycle as number[]).slice(1))})}`,
+			`WRITE ${label} ${summary.device}: ${summary.medianMsPerCycle} ms/cycle (first ten ${summary.firstTen}, last ten ${summary.lastTen}) ${JSON.stringify(offline ? {saveMs: run.results.saveMs, reloadMs: run.results.reloadMs, reload: run.results.reload} : {requests: median((run.results.requestsPerCycle as number[]).slice(1)), roundTrips: median((run.results.roundTripsPerCycle as number[]).slice(1))})}`,
 		);
 	} finally {
 		// the tab is closed on every way out, so a failed run leaves nothing on the phone

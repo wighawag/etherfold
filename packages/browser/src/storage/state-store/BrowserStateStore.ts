@@ -1,5 +1,6 @@
 import type {EntityDeclaration, RetentionSetting, StateStoreBackend} from '@etherfold/state-store';
 import {IndexedDBStateStore} from '@etherfold/state-store-indexeddb';
+import {createMemoryStateStore, type MemoryStateStoreOptions} from './MemoryStateStore.js';
 
 /**
  * Build the `StateStore` a browser deployment keeps its entity state in.
@@ -228,6 +229,15 @@ export type BrowserStateStoreConfig =
 			 */
 			oneTransactionAtATime?: boolean;
 	  }
+	| ({
+			/**
+			 * The state IN MEMORY (`MemoryStateStore`), optionally saved as a snapshot to
+			 * IndexedDB now and then: for an app whose state need not outlive the tab on its
+			 * own, an offline world above all (the stream on disk is re-folded on a reload).
+			 * See `createMemoryStateStore`, which this calls.
+			 */
+			backend: 'memory';
+	  } & MemoryStateStoreOptions)
 	| {
 			/**
 			 * Any other backend: a function from the processor's declarations to a
@@ -254,6 +264,11 @@ export async function createBrowserStateStore(
 	declarations: readonly EntityDeclaration[],
 	config: BrowserStateStoreConfig = {},
 ): Promise<StateStoreBackend> {
+	if (config.backend === 'memory') {
+		const memory = await createMemoryStateStore(declarations, config);
+		await memory.migrate();
+		return memory;
+	}
 	const store =
 		typeof config.backend === 'function'
 			? await config.backend(declarations)

@@ -167,6 +167,9 @@ importers:
       '@eip-1193/over-port':
         specifier: ^0.2.0
         version: 0.2.0
+      '@etherfold/accessor':
+        specifier: workspace:*
+        version: link:../accessor
       '@etherfold/core':
         specifier: workspace:*
         version: link:../core

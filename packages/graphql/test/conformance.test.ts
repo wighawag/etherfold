@@ -1,6 +1,6 @@
 import {describeQueryConformance, type QueryExecutorFactory, type QuerySubject} from '../src/conformance/index.js';
 import {executorToFetch, httpExecutor, type FetchFunction} from '../src/index.js';
-import {indexedDBExecutor, sqliteExecutor} from './executors.js';
+import {indexedDBExecutor, memoryExecutor, sqliteExecutor} from './executors.js';
 
 /**
  * THE SAME QUERY ANSWERS THE SAME ON BOTH BACKENDS (ADR-0099): the query
@@ -49,6 +49,16 @@ await describeQueryConformance(
 	'the in-process executor over IndexedDB, claiming a 60-block window',
 	indexedDBExecutor({retention: {blocks: 60}, finalityDepth: 60, rowsExaminedBound: BOUND}),
 	{rowsExaminedBound: BOUND},
+);
+
+await describeQueryConformance(
+	'the in-process executor over the memory store, keeping everything',
+	memoryExecutor({retention: 'unbounded'}),
+);
+
+await describeQueryConformance(
+	'the in-process executor over the memory store, its default 64-block window',
+	memoryExecutor(),
 );
 
 await describeQueryConformance(

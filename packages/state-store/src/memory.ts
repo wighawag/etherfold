@@ -66,9 +66,18 @@ type Row = {entity: string; id: readonly string[]; versions: Version[]};
  * implementation would be worse than none: it would let a caller bug through in
  * a test and surface it in production.
  *
- * What it is NOT: durable, or a browser backend. It holds every retained version
- * in memory for as long as the process lives and goes with the process;
- * `@etherfold/state-store-indexeddb` is the browser answer (ADR-0024).
+ * What it is NOT: durable. It holds every retained version in memory for as long
+ * as the process lives and goes with the process; `@etherfold/state-store-indexeddb`
+ * is the durable browser answer (ADR-0024).
+ *
+ * It IS what an app keeps a fold in when the state does not have to outlive the
+ * tab: an offline world whose chain runs in the tab re-folds its stored stream on
+ * a reload, or restores a saved snapshot of this store and re-folds what came after
+ * (`createBrowserStateStore(..., {backend: 'memory'})` in `@etherfold/browser`;
+ * `docs/spikes/what-the-fold-costs-to-write-on-a-phone/`: 15.5 ms a heavy conquest
+ * cycle on a Pixel 8a against 103 on IndexedDB). Its listings walk every row of the
+ * entity (`scan`), which is fine for the state a game holds and is not an indexed
+ * range scan; a handler listing a large entity on every event pays for it.
  */
 export class MemoryStateStore implements StateStoreBackend {
 	private readonly entities: ReadonlyMap<string, NormalizedEntity>;
@@ -85,7 +94,9 @@ export class MemoryStateStore implements StateStoreBackend {
 	private readonly records = new Map<SeamRecordKey, string>();
 	private readonly provided: Retention;
 	private readonly finalityDepth: number | undefined;
-	private tip: number | undefined;
+	private recordedTip: number | undefined;
+	/** How many times `revertTo` ran: the query layer's reorg guard (`QueryReads.revertSequence`). */
+	private reverts = 0;
 
 	constructor(declarations: Iterable<EntityDeclaration>, options: MemoryStateStoreOptions = {}) {
 		this.entities = normalizeEntities(declarations);
@@ -152,8 +163,8 @@ export class MemoryStateStore implements StateStoreBackend {
 		// AFTER the two above, so the ordinary caller bug -- re-applying a block --
 		// keeps the message that names it, and this one answers the case that message
 		// cannot: a height the tip has passed and nothing ever recorded.
-		if (this.tip !== undefined && block.number <= this.tip) {
-			throw blockNotAboveTip(block.number, this.tip);
+		if (this.recordedTip !== undefined && block.number <= this.recordedTip) {
+			throw blockNotAboveTip(block.number, this.recordedTip);
 		}
 
 		const planned = mutations.map((mutation) => {
@@ -167,7 +178,7 @@ export class MemoryStateStore implements StateStoreBackend {
 
 		this.blocks.set(block.number, {...block, hash});
 		this.hashes.set(hash, block.number);
-		if (this.tip === undefined || block.number > this.tip) this.tip = block.number;
+		if (this.recordedTip === undefined || block.number > this.recordedTip) this.recordedTip = block.number;
 
 		for (const {mutation, entity, key, id, stored} of planned) {
 			let row = this.rows.get(key);
@@ -239,7 +250,7 @@ export class MemoryStateStore implements StateStoreBackend {
 	 * can tell apart from a true one.
 	 */
 	async getAsOf<T = Record<string, unknown>>(entity: string, id: EntityId, at: number): Promise<T | undefined> {
-		await assertRetained(this.capabilities, at, () => this.tip);
+		await assertRetained(this.capabilities, at, () => this.recordedTip);
 		return this.read<T>(entity, id, (version) => version.lower <= at && (version.upper === null || at < version.upper));
 	}
 
@@ -259,7 +270,7 @@ export class MemoryStateStore implements StateStoreBackend {
 		at: number,
 		limit: number,
 	): Promise<Listing<T>> {
-		await assertRetained(this.capabilities, at, () => this.tip);
+		await assertRetained(this.capabilities, at, () => this.recordedTip);
 		return this.scan<T>(
 			entity,
 			prefix,
@@ -295,9 +306,54 @@ export class MemoryStateStore implements StateStoreBackend {
 		}
 		// the tip moves DOWN with the revert: a retention window is a distance from
 		// it, so a stale tip would refuse reads that are inside the window again.
-		this.tip = undefined;
+		this.recordedTip = undefined;
 		for (const number of this.blocks.keys()) {
-			if (this.tip === undefined || number > this.tip) this.tip = number;
+			if (this.recordedTip === undefined || number > this.recordedTip) this.recordedTip = number;
+		}
+		// every revert counts, one that removed nothing included (as on IndexedDB)
+		this.reverts++;
+	}
+
+	// -- the query layer's reads (`QueryReads`, ADR-0099): what `graphqlQueryHandler`
+	// needs of a store beside its accessor, which a host composes from `storedRowsAsOf`
+
+	/** The highest recorded block, or `undefined` before the first. */
+	async tip(): Promise<number | undefined> {
+		return this.recordedTip;
+	}
+
+	/** The block recorded at a height, or `undefined`. */
+	async blockAt(number: number): Promise<BlockPointer | undefined> {
+		return this.getBlock(number);
+	}
+
+	/** The recorded block a hash names (folded to lower case, as on write), or `undefined`. */
+	async blockOf(hash: string): Promise<BlockPointer | undefined> {
+		const number = this.hashes.get(normalizeBlockHash(hash));
+		return number === undefined ? undefined : this.getBlock(number);
+	}
+
+	/** How many times this store has reverted. */
+	async revertSequence(): Promise<number> {
+		return this.reverts;
+	}
+
+	/**
+	 * The rows of one entity live at the tip (`at` undefined) or as of block `at`,
+	 * AS THIS STORE HOLDS THEM (a semantic field in its canonical encoding): what a
+	 * scanning accessor reads (`rowsAccessor` in `@etherfold/accessor`). Not part of
+	 * the seam, and it checks no retention: the accessor asks `assertRetained` first.
+	 */
+	*storedRowsAsOf(entity: string, at?: number): Iterable<Record<string, unknown>> {
+		const declaration = mustGet(this.entities, entity);
+		for (const row of this.rows.values()) {
+			if (row.entity !== declaration.name) continue;
+			const version = row.versions.find((candidate) =>
+				at === undefined
+					? candidate.upper === null
+					: candidate.lower <= at && (candidate.upper === null || at < candidate.upper),
+			);
+			if (version) yield version.values;
 		}
 	}
 
@@ -317,7 +373,7 @@ export class MemoryStateStore implements StateStoreBackend {
 	 * SQL backend orders by the same column for the same reason.
 	 */
 	async prune(options: PruneOptions = {}): Promise<PruneReport> {
-		const tip = this.tip;
+		const tip = this.recordedTip;
 		const floor = tip === undefined ? undefined : retentionFloor(this.provided, tip, this.finalityDepth);
 		const budget = pruneBudget(options);
 		if (floor === undefined) return {tip, floor: undefined, versionsDeleted: 0, complete: true};
@@ -361,7 +417,7 @@ export class MemoryStateStore implements StateStoreBackend {
 		return retentionEnforcementOf(
 			this.provided,
 			this.finalityDepth,
-			this.tip,
+			this.recordedTip,
 			this.records.get('retentionEnforcement'),
 		);
 	}
@@ -376,6 +432,33 @@ export class MemoryStateStore implements StateStoreBackend {
 	async getBlock(number: number): Promise<BlockPointer | undefined> {
 		const block = this.blocks.get(number);
 		return block && {...block};
+	}
+
+	/**
+	 * Every row LIVE as of block `at`, as the upserts that reproduce it (decoded, no
+	 * version columns): the rows a snapshot of this store as of `at` is made of.
+	 *
+	 * SYNCHRONOUS on purpose: it is one consistent cut, taken between two writes,
+	 * whatever the caller then does with it asynchronously (a version's values are
+	 * never changed once written, so holding them is holding the cut). Not part of the
+	 * seam, which has no "list everything" read (ADR-0021).
+	 *
+	 * Versions a `prune` has dropped are gone: ask at or above the retention floor.
+	 */
+	liveRowsAsOf(at: number): Mutation[] {
+		const rows: Mutation[] = [];
+		for (const row of this.rows.values()) {
+			const version = row.versions.find(
+				(candidate) => candidate.lower <= at && (candidate.upper === null || at < candidate.upper),
+			);
+			if (!version) continue;
+			const declaration = mustGet(this.entities, row.entity);
+			const values = decodeFieldValues(declaration, {...version.values});
+			const id: Record<string, string> = {};
+			declaration.id.forEach((column, index) => (id[column] = row.id[index]));
+			rows.push({type: 'upsert', entity: row.entity, id, values});
+		}
+		return rows;
 	}
 
 	/**
