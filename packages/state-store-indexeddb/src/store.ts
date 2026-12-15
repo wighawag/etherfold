@@ -17,6 +17,7 @@ import {
 	retentionEnforcementOf,
 	retentionFloor,
 	StoreWriterChangedError,
+	StoreWriteRefusedError,
 	writerToken,
 	type BlockPointer,
 	type EntityDeclaration,
@@ -35,14 +36,16 @@ import {
 	type StateStoreCapabilities,
 	type CursorWrite,
 	type SeamRecordKey,
+	type BlockUpdate,
 } from '@etherfold/state-store';
 import {indexedDBAccessor, type IndexedDBAccessor, type IndexedDBAccessorOptions} from './accessor.js';
-import {committed, openDatabase, request, walk} from './idb.js';
+import {committed, openDatabase, request, stepper, walk} from './idb.js';
 import {
 	above,
 	asOfRange,
 	BLOCKS,
 	CURRENT,
+	CURRENT_LOWER_INDEX,
 	CURSORS,
 	HASH_INDEX,
 	KEY_LAYOUT_SINCE,
@@ -154,9 +157,10 @@ export type IndexedDBStateStoreOptions = RetentionOptions & {
 /**
  * Entity state as versioned rows in IndexedDB: the browser backend.
  *
- * Every version of every entity is a record carrying `lower` (valid from,
- * inclusive) and `upper` (valid until, exclusive; `null` means live), exactly as
- * `@etherfold/state-store-sqlite` keeps them as columns, so "the state at block
+ * Every version of every entity carries `lower` (valid from, inclusive) and
+ * `upper` (valid until, exclusive): the live one as a row of `current` with its
+ * `lower`, a closed one as a record of `versions` with both (`keys.ts`), the same
+ * ranges `@etherfold/state-store-sqlite` keeps as columns, so "the state at block
  * N" is a key range rather than a replay and a reorg is two range scans rather
  * than an undo log. The declaration is `{name, id, fields}` and the store owns
  * everything else.
@@ -361,16 +365,73 @@ export class IndexedDBStateStore implements StateStoreBackend {
 	 * of having reached it commit together or neither does. See `cursor.ts`.
 	 */
 	async applyBlock(block: BlockPointer, mutations: readonly Mutation[] = [], cursor?: CursorWrite): Promise<void> {
-		const hash = normalizeBlockHash(block.hash);
-		const planned = mutations.map((mutation) => {
-			const entity = mustGet(this.entities, mutation.entity);
-			const id = idValues(entity, mutation.id);
-			// checked AND encoded before the transaction opens: a semantic field is
-			// held in its canonical encoding (ADR-0098) and decoded on the way out.
-			const stored = mutation.type === 'upsert' ? encodeFieldValues(entity, mutation.values) : undefined;
-			const key = rowKey(entity, mutation.id);
-			return {mutation, entity, key, name: keyIdentity(key), id, stored};
-		});
+		await this.applyInOneTransaction([{block, mutations}], cursor, 'applyBlock');
+	}
+
+	/**
+	 * Apply several blocks as ONE transaction, the cursor riding the last: what a
+	 * fold catching up hands over (`applyEventStream` in
+	 * `@etherfold/processor-entities` feature-detects it), so a range of blocks
+	 * costs two round trips and one commit instead of two and one per block.
+	 *
+	 * Each block is judged exactly as `applyBlock` judges it (its height and hash
+	 * not recorded, above the tip and above the block before it in this call), and
+	 * a refusal of ANY of them refuses the whole call with the store untouched.
+	 * The blocks must ASCEND, refused before any I/O, as the SQL backend's
+	 * `applyBlocks` refuses them.
+	 */
+	async applyBlocksAtomically(updates: readonly BlockUpdate[], cursor?: CursorWrite): Promise<void> {
+		for (let index = 1; index < updates.length; index++) {
+			const [previous, next] = [updates[index - 1].block.number, updates[index].block.number];
+			if (next <= previous) {
+				throw new Error(
+					`the blocks handed to \`applyBlocksAtomically\` must ASCEND: block ${next} follows block ${previous}. A ` +
+						`store's blocks only ever move forward, so applying them together can only mean what applying them ` +
+						`one at a time means if the sequence is in the order they happened.`,
+				);
+			}
+		}
+		if (updates.length === 0) {
+			if (cursor) await this.writeCursor(cursor.key, cursor.value);
+			return;
+		}
+		await this.applyInOneTransaction(updates, cursor, 'applyBlocksAtomically');
+	}
+
+	/**
+	 * The one write path of both verbs above: every block's checks and every live
+	 * row the blocks touch read in ONE round trip, then every write.
+	 */
+	private async applyInOneTransaction(
+		updates: readonly {block: BlockPointer; mutations: readonly Mutation[]}[],
+		cursor: CursorWrite | undefined,
+		operation: string,
+	): Promise<void> {
+		const plannedBlocks = updates.map(({block, mutations}) => ({
+			block,
+			hash: normalizeBlockHash(block.hash),
+			planned: mutations.map((mutation) => {
+				const entity = mustGet(this.entities, mutation.entity);
+				const id = idValues(entity, mutation.id);
+				// checked AND encoded before the transaction opens: a semantic field is
+				// held in its canonical encoding (ADR-0098) and decoded on the way out.
+				const stored = mutation.type === 'upsert' ? encodeFieldValues(entity, mutation.values) : undefined;
+				const key = rowKey(entity, mutation.id);
+				return {mutation, entity, key, name: keyIdentity(key), id, stored};
+			}),
+		}));
+		// two blocks of ONE call claiming one hash would trip the unique index at
+		// commit, as an `AbortError` naming nothing: refused here, in words
+		const hashes = new Map<string, number>();
+		for (const {block, hash} of plannedBlocks) {
+			const other = hashes.get(hash);
+			if (other !== undefined) {
+				throw new StoreWriteRefusedError(
+					`block hash ${hash} is claimed by two blocks of one call, ${other} and ${block.number}: a hash names one block.`,
+				);
+			}
+			hashes.set(hash, block.number);
+		}
 
 		const db = await this.database();
 		const tx = db.transaction([CURRENT, VERSIONS, BLOCKS, CURSORS, SEAM], 'readwrite');
@@ -379,25 +440,31 @@ export class IndexedDBStateStore implements StateStoreBackend {
 		const blocks = tx.objectStore(BLOCKS);
 		const settled = committed(tx);
 
-		// EVERY READ IN ONE ROUND TRIP. The writer token, the three block checks and the
-		// live row of each key the block touches are all issued at once and awaited
+		// EVERY READ IN ONE ROUND TRIP. The writer token, each block's checks and the
+		// live row of each key the blocks touch are all issued at once and awaited
 		// together, rather than one after the other: requests in a transaction are
 		// answered in order without the page in between, so this is one trip from the
 		// page to the storage process and back instead of one per read. On a phone a
 		// trip is the expensive part of a block (conquest-bootstrap-spikes spike 11 Q6;
-		// `packages/browser/spikes/foldWriteCost.spec.ts` counts them: 22 a block on
-		// spike 8's board, 2 now). Nothing is written until every answer is in, so the
-		// checks below still refuse with the store untouched.
-		// one read per business key, however many times the block touches it
+		// `packages/browser/spikes/foldWriteCost.spec.ts` counts them). Nothing is
+		// written until every answer is in, so the checks below still refuse with the
+		// store untouched.
+		// one read per business key, however many times the blocks touch it
 		const keys = new Map<string, IDBValidKey[]>();
-		for (const {name, key} of planned) if (!keys.has(name)) keys.set(name, key);
+		for (const {planned} of plannedBlocks) for (const {name, key} of planned) if (!keys.has(name)) keys.set(name, key);
 		// whether this writer had claimed when it READ the token: a claim committing
-		// while this block awaits must not make it compare a token it never read
+		// while this call awaits must not make it compare a token it never read
 		const claimedAtRead = this.claimed;
-		const [held, recorded, claimed, tipCursor, previous] = await Promise.all([
+		const [held, checks, tipCursor, previous] = await Promise.all([
 			claimedAtRead ? (request(tx.objectStore(SEAM).get(WRITER_KEY)) as Promise<string | undefined>) : undefined,
-			request(blocks.get(block.number)) as Promise<BlockRecord | undefined>,
-			request(blocks.index(HASH_INDEX).getKey(hash)),
+			Promise.all(
+				plannedBlocks.map(({block, hash}) =>
+					Promise.all([
+						request(blocks.get(block.number)) as Promise<BlockRecord | undefined>,
+						request(blocks.index(HASH_INDEX).getKey(hash)),
+					]),
+				),
+			),
 			// one cursor, backwards over the primary key: a single key read and no scan
 			request(blocks.openCursor(null, 'prev')),
 			Promise.all([...keys.values()].map((key) => request(current.get(key)) as Promise<CurrentRecord | undefined>)),
@@ -406,50 +473,58 @@ export class IndexedDBStateStore implements StateStoreBackend {
 		// FIRST, so a writer that has lost the store is told THAT rather than whatever
 		// the block checks below would have said about a state it no longer has any
 		// business writing to. A writer that has not claimed yet claims here.
-		this.claimOrCheckWith(tx, settled, claimedAtRead, held, 'applyBlock');
+		this.claimOrCheckWith(tx, settled, claimedAtRead, held, operation);
 
-		if (recorded) {
-			throw abort(tx, settled, blockAlreadyRecorded(block.number));
-		}
-		if (claimed !== undefined) {
-			throw abort(tx, settled, blockHashAlreadyRecorded(hash, claimed as number));
-		}
-		// AFTER the two above, so the ordinary caller bug -- re-applying a block --
-		// keeps the message that names it, and this one answers the case those cannot:
-		// a height the tip has passed and nothing ever recorded.
 		const tip = tipCursor ? (tipCursor.key as number) : undefined;
-		if (tip !== undefined && block.number <= tip) {
-			throw abort(tx, settled, blockNotAboveTip(block.number, tip));
+		for (const [index, {block, hash}] of plannedBlocks.entries()) {
+			const [recorded, claimed] = checks[index];
+			if (recorded) {
+				throw abort(tx, settled, blockAlreadyRecorded(block.number));
+			}
+			if (claimed !== undefined) {
+				throw abort(tx, settled, blockHashAlreadyRecorded(hash, claimed as number));
+			}
+			// AFTER the two above, so the ordinary caller bug -- re-applying a block --
+			// keeps the message that names it, and this one answers the case those
+			// cannot: a height the tip has passed and nothing ever recorded. The blocks
+			// ascend, so only the first can be at or below the tip.
+			if (tip !== undefined && block.number <= tip) {
+				throw abort(tx, settled, blockNotAboveTip(block.number, tip));
+			}
 		}
 
-		// the live row of each key AS THIS BLOCK LEAVES IT, so a second mutation of one
-		// key in the block closes what the first wrote, exactly as reading it back
-		// after the first write would have
+		// the live row of each key AS THE BLOCKS SO FAR LEAVE IT, so a later mutation
+		// of one key closes what an earlier one wrote, exactly as reading it back
+		// after the earlier write would have
 		const live = new Map<string, CurrentRecord | undefined>(
 			[...keys.keys()].map((name, index) => [name, previous[index]]),
 		);
-		for (const {mutation, entity, key, name, id, stored} of planned) {
-			const before = live.get(name);
-			// close the live version AT this block: the range is half-open, so the
-			// version that was live is readable as of every block below this one.
-			if (before) {
-				versions.put({lower: before.lower, upper: block.number, values: before.values}, versionKey(key, before.lower));
+		for (const {block, hash, planned} of plannedBlocks) {
+			for (const {mutation, entity, key, name, id, stored} of planned) {
+				const before = live.get(name);
+				// close the live version AT this block (the range is half-open, so it is
+				// readable as of every block below this one), as a CLOSED version: the live
+				// one is kept only in `current` (see `keys.ts`). A version this same block
+				// opened is never closed into history: it was live as of no block at all.
+				if (before && before.lower !== block.number) {
+					versions.put(
+						{lower: before.lower, upper: block.number, values: before.values} satisfies VersionRecord,
+						versionKey(key, before.lower),
+					);
+				}
+				if (mutation.type === 'upsert') {
+					const record: CurrentRecord = {lower: block.number, values: completeRow(entity, id, stored)};
+					current.put(record, key);
+					live.set(name, record);
+				} else if (before) {
+					// a delete is ONLY the close: no version is opened, so the entity is
+					// absent from this block onward and fully readable as of any earlier one.
+					current.delete(key);
+					live.set(name, undefined);
+				}
 			}
-			if (mutation.type === 'upsert') {
-				const values = completeRow(entity, id, stored);
-				const record: CurrentRecord = {lower: block.number, values};
-				current.put(record, key);
-				versions.put({lower: block.number, upper: null, values}, versionKey(key, block.number));
-				live.set(name, record);
-			} else if (before) {
-				// a delete is ONLY the close: no version is opened, so the entity is
-				// absent from this block onward and fully readable as of any earlier one.
-				current.delete(key);
-				live.set(name, undefined);
-			}
+			blocks.put({number: block.number, hash, timestamp: block.timestamp} satisfies BlockRecord);
 		}
-
-		blocks.put({number: block.number, hash, timestamp: block.timestamp} satisfies BlockRecord);
 		if (cursor) tx.objectStore(CURSORS).put(cursor.value, cursor.key);
 		await settled;
 	}
@@ -562,19 +637,27 @@ export class IndexedDBStateStore implements StateStoreBackend {
 	 * than answering, because an as-of read quietly served from the tip is a
 	 * plausible wrong number nothing downstream can tell apart from a true one.
 	 *
-	 * The read itself is one cursor walked BACKWARDS over the versions of this
-	 * business key that opened at or before the block asked about: the first hit
-	 * is the newest of them, and it is the answer unless it had already been
-	 * closed by then.
+	 * The read is the live row and one cursor walked BACKWARDS over the CLOSED
+	 * versions of this business key that opened at or before the block asked about,
+	 * both issued in one round trip. The live row answers when it had opened by
+	 * then; otherwise the newest closed version that had opened does, unless it had
+	 * already been closed by then.
 	 */
 	async getAsOf<T = Record<string, unknown>>(entity: string, id: EntityId, at: number): Promise<T | undefined> {
 		const declaration = mustGet(this.entities, entity);
 		await assertRetained(this.capabilities, at, () => this.tip());
 		const db = await this.database();
-		const tx = db.transaction(VERSIONS, 'readonly');
+		const tx = db.transaction([CURRENT, VERSIONS], 'readonly');
 		const settled = this.commitIfSerialising(tx);
-		const cursor = await request(tx.objectStore(VERSIONS).openCursor(asOfRange(rowKey(declaration, id), at), 'prev'));
+		const key = rowKey(declaration, id);
+		const [live, cursor] = await Promise.all([
+			request(tx.objectStore(CURRENT).get(key)) as Promise<CurrentRecord | undefined>,
+			request(tx.objectStore(VERSIONS).openCursor(asOfRange(key, at), 'prev')),
+		]);
 		await settled;
+		if (live && live.lower <= at) {
+			return decodeFieldValues(declaration, {...live.values, _lower: live.lower, _upper: null}) as T;
+		}
 		if (!cursor) return undefined;
 		const version = cursor.value as VersionRecord;
 		if (version.upper !== null && version.upper <= at) return undefined;
@@ -618,11 +701,11 @@ export class IndexedDBStateStore implements StateStoreBackend {
 	/**
 	 * The same listing as of a block number: the children that were live THEN.
 	 *
-	 * The same range over the VERSIONS, which are ordered by `[entity, ...id,
-	 * lower]`, so the versions of one row arrive together and in the order they
-	 * opened. At most one of them is live at the block asked about, so the walk
-	 * emits at most one row per business key and does it in ascending id order
-	 * without sorting anything.
+	 * The same range over the live rows and over the CLOSED versions at once, merged
+	 * by row: both are ordered by the row's key (a version's key is the row's with
+	 * the block it opened at after it), so the walk visits each business key once,
+	 * in ascending id order, and emits the one of its versions live at the block
+	 * asked about, if any, without sorting anything.
 	 */
 	async listAsOf<T = Record<string, unknown>>(
 		entity: string,
@@ -636,37 +719,60 @@ export class IndexedDBStateStore implements StateStoreBackend {
 		await assertRetained(this.capabilities, at, () => this.tip());
 
 		const db = await this.database();
-		const tx = db.transaction(VERSIONS, 'readonly');
+		const compare = this.keyOrder();
+		const tx = db.transaction([CURRENT, VERSIONS], 'readonly');
 		const settled = this.commitIfSerialising(tx);
 		const rows: T[] = [];
-		await walk(tx.objectStore(VERSIONS).openCursor(range), (cursor) => {
-			const version = cursor.value as VersionRecord;
-			if (version.lower <= at && (version.upper === null || at < version.upper)) {
-				rows.push(
-					decodeFieldValues(declaration, {...version.values, _lower: version.lower, _upper: version.upper}) as T,
-				);
-				if (rows.length > limit) return 'stop';
+		const lives = stepper(tx.objectStore(CURRENT).openCursor(range));
+		const closed = stepper(tx.objectStore(VERSIONS).openCursor(range));
+		let [live, version] = await Promise.all([lives.first, closed.first]);
+		// one MORE than the limit, which is how `truncated` is a fact rather than a guess
+		while ((live || version) && rows.length <= limit) {
+			const versionRow = version && rowOfVersionKey(version.key as IDBValidKey[]);
+			const row =
+				live && versionRow
+					? compare(live.key, versionRow) <= 0
+						? live.key
+						: versionRow
+					: (live?.key ?? (versionRow as IDBValidKey[]));
+			let answer: Record<string, unknown> | undefined;
+			if (live && compare(live.key, row) === 0) {
+				const record = live.value as CurrentRecord;
+				if (record.lower <= at) answer = {...record.values, _lower: record.lower, _upper: null};
+				live = await lives.next(live);
 			}
-			return 'continue';
-		});
+			while (version && compare(rowOfVersionKey(version.key as IDBValidKey[]), row) === 0) {
+				const record = version.value as VersionRecord;
+				if (!answer && record.lower <= at && record.upper !== null && at < record.upper) {
+					answer = {...record.values, _lower: record.lower, _upper: record.upper};
+				}
+				version = await closed.next(version);
+			}
+			if (answer) rows.push(decodeFieldValues(declaration, answer) as T);
+		}
 		await settled;
 		return boundedListing(rows, limit);
+	}
+
+	/** IndexedDB's own key order, from the factory this store opens through. */
+	private keyOrder(): (a: IDBValidKey, b: IDBValidKey) => number {
+		const factory = this.factory ?? (globalThis as {indexedDB?: IDBFactory}).indexedDB;
+		return (a, b) => factory!.cmp(a, b);
 	}
 
 	/**
 	 * Roll the state back to `keepUpTo`: the SQL backend's two moves, as two
 	 * index range scans.
 	 *
-	 * Leg A drops the versions the dead branch OPENED (`lower` above the fork).
-	 * Leg B re-opens the versions it CLOSED (`upper` above the fork), which is
-	 * what makes a counter a reorged block incremented go back DOWN, and what
+	 * Leg A drops what the dead branch OPENED (`lower` above the fork): live rows
+	 * in `current` and closed versions in `versions`. Leg B re-opens what it CLOSED
+	 * (`upper` above the fork), moving each such version back into `current`, which
+	 * is what makes a counter a reorged block incremented go back DOWN, and what
 	 * brings back a row a reorged block deleted.
 	 *
 	 * The order is load-bearing: a version the dead branch closed can only become
 	 * live again once the dead branch's own version is gone, or two versions of
-	 * one business key would be open at once. Both legs also fix the live set as
-	 * they go, so the tip read and the tip listing see the reverted state rather
-	 * than a stale copy of the dead branch.
+	 * one business key would be open at once.
 	 *
 	 * There is deliberately no undo journal per block. The two indexes already
 	 * say exactly which versions are above the fork, so a revert costs what it
@@ -688,19 +794,28 @@ export class IndexedDBStateStore implements StateStoreBackend {
 		// can leave a WRONG state rather than an exception.
 		await this.claimOrCheck(tx, settled, 'revertTo');
 
-		await walk(versions.index(LOWER_INDEX).openCursor(above(keepUpTo)), (cursor) => {
-			current.delete(rowOfVersionKey(cursor.primaryKey as IDBValidKey[]));
-			cursor.delete();
-			return 'continue';
-		});
+		// Leg A: what the dead branch OPENED goes, live (in `current`) and closed (in
+		// `versions`) alike. Both walks are issued together: one round trip, not two.
+		await Promise.all([
+			walk(current.index(CURRENT_LOWER_INDEX).openCursor(above(keepUpTo)), (cursor) => {
+				cursor.delete();
+				return 'continue';
+			}),
+			walk(versions.index(LOWER_INDEX).openCursor(above(keepUpTo)), (cursor) => {
+				cursor.delete();
+				return 'continue';
+			}),
+		]);
 
+		// Leg B: what the dead branch CLOSED is live again, so it moves back from the
+		// history into `current` (a live version is kept only there, `keys.ts`).
 		await walk(versions.index(UPPER_INDEX).openCursor(above(keepUpTo)), (cursor) => {
 			const version = cursor.value as VersionRecord;
-			cursor.update({...version, upper: null} satisfies VersionRecord);
 			current.put(
 				{lower: version.lower, values: version.values} satisfies CurrentRecord,
 				rowOfVersionKey(cursor.primaryKey as IDBValidKey[]),
 			);
+			cursor.delete();
 			return 'continue';
 		});
 
@@ -731,8 +846,8 @@ export class IndexedDBStateStore implements StateStoreBackend {
 	 *
 	 * The predicate is the seam's (`retentionFloor`) and the access path is this
 	 * backend's: the `upper` index holds exactly the CLOSED versions, ordered by
-	 * the block that closed them, because a live version's `upper` is `null` and
-	 * `null` is not a valid IndexedDB key. So the LIVE version of an entity --
+	 * the block that closed them, because a live version is not in `versions` at
+	 * all (it is kept in `current`). So the LIVE version of an entity --
 	 * the current state, however old, which is the row a prune written as "drop
 	 * what is older than the floor" destroys -- cannot be reached from here at
 	 * all, and the pass is a range scan rather than the full scan the spike's
@@ -983,14 +1098,20 @@ export class IndexedDBStateStore implements StateStoreBackend {
 /**
  * Bring the database to the declared shape, whatever version it was at.
  *
- * A database written with a key layout this code cannot read (below
- * `KEY_LAYOUT_SINCE`: id columns as string keys, so UTF-16 key order) is
- * DISCARDED first: every object store is deleted, so the state, its history,
- * the block records, the cursors and the writer claim all go, and the database
- * comes back EMPTY in the current layout for the state to be refolded. It is
- * never re-keyed row by row and never read in the old order. That is a choice
- * for a package nobody has a database of yet (`keys.ts`, `SCHEMA_VERSION`),
- * and it is the whole of the upgrade path between the two layouts.
+ * A database written with a layout this code cannot read (below
+ * `KEY_LAYOUT_SINCE`: id columns as string keys, or the live version duplicated
+ * into `versions`) is DISCARDED first: every object store is deleted, so the
+ * state, its history, the block records, the cursors and the writer claim all
+ * go, and the database comes back EMPTY in the current layout for the state to
+ * be refolded. It is never migrated row by row and never read in the old shape.
+ * That is a choice for a state that is DERIVED: a discarded one is refolded,
+ * from the stream cache where the app keeps one (a separate database, untouched
+ * here) and from the chain otherwise (`keys.ts`, `SCHEMA_VERSION`). It is the
+ * whole of the upgrade path between layouts.
+ *
+ * A tab still open on an OLDER version of this package holds its connection
+ * through the upgrade, so the new version's open is BLOCKED until that tab
+ * closes or reloads (`openDatabase` refuses naming the cause).
  *
  * Then it CONVERGES rather than stepping: every creation is `contains`-guarded,
  * so this one function handles any `oldVersion` and a new object store needs no
@@ -1006,7 +1127,9 @@ function upgrade(db: IDBDatabase, _transaction: IDBTransaction, oldVersion: numb
 	}
 	if (!db.objectStoreNames.contains(SEAM)) db.createObjectStore(SEAM);
 	if (!db.objectStoreNames.contains(CURSORS)) db.createObjectStore(CURSORS);
-	if (!db.objectStoreNames.contains(CURRENT)) db.createObjectStore(CURRENT);
+	if (!db.objectStoreNames.contains(CURRENT)) {
+		db.createObjectStore(CURRENT).createIndex(CURRENT_LOWER_INDEX, 'lower');
+	}
 	if (!db.objectStoreNames.contains(VERSIONS)) {
 		const versions = db.createObjectStore(VERSIONS);
 		versions.createIndex(LOWER_INDEX, 'lower');

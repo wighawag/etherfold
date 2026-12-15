@@ -1,6 +1,6 @@
 import type {CodeUnderTest, RunContext, RunResult} from 'playwright-browser-harness/contract';
 import {captureEnv} from 'playwright-browser-harness/contract';
-import {createMutationContext, openForWriting, type Mutation} from '@etherfold/state-store';
+import {createMutationContext, openForWriting, type BlockUpdate, type Mutation} from '@etherfold/state-store';
 import {IndexedDBStateStore} from '@etherfold/state-store-indexeddb';
 
 /**
@@ -49,6 +49,8 @@ type Params = {
 	sleep?: number;
 	/** Count the IndexedDB requests of each cycle, and the round trips on its critical path. */
 	countRequests?: boolean;
+	/** Apply each cycle's blocks in ONE `applyBlocksAtomically`, as a fold catching up does. */
+	batchPerCycle?: boolean;
 	/** raw only */
 	blocks?: number;
 	perBlock?: number;
@@ -155,6 +157,7 @@ async function fold(params: Params): Promise<number[]> {
 			counts.roundTrips = 0;
 			const started = performance.now();
 			let idled = 0;
+			const batch: BlockUpdate[] = [];
 			for (let b = 0; b < blocksPerCycle; b++) {
 				blockNumber++;
 				const {state, mutations} = createMutationContext(writable);
@@ -162,11 +165,21 @@ async function fold(params: Params): Promise<number[]> {
 				for (const event of last ? [] : events.slice(b * perBlock, (b + 1) * perBlock)) await event(state);
 				if (last) state.set('cycle', {id: 'singleton'}, {cycleNumber: cycle, commiting: 1});
 				const list: Mutation[] = mutations();
-				await writable.applyBlock(
-					{number: blockNumber, hash: `0x${blockNumber.toString(16).padStart(64, '0')}`, timestamp: blockNumber},
-					list,
-					{key: 'sync', value: JSON.stringify({lastToBlock: blockNumber})},
-				);
+				const block = {
+					number: blockNumber,
+					hash: `0x${blockNumber.toString(16).padStart(64, '0')}`,
+					timestamp: blockNumber,
+				};
+				const cursor = {key: 'sync', value: JSON.stringify({lastToBlock: blockNumber})};
+				if (params.batchPerCycle) {
+					// the events above only write, so no block reads another's rows
+					// before it is stored, and a cycle can be applied at once as a fold
+					// catching up applies a range (`applyEventStream`, rule 8)
+					batch.push({block, mutations: list});
+					if (last) await writable.applyBlocksAtomically!(batch.splice(0), cursor);
+				} else {
+					await writable.applyBlock(block, list, cursor);
+				}
 				if (params.sleep) idled += await idle(params.sleep);
 			}
 			perCycle.push(performance.now() - started - idled);

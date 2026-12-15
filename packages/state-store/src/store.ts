@@ -358,6 +358,19 @@ export interface WritableStateStore extends StateStoreBackend {
 	 * without it is not deficient, it simply has nothing to pack.
 	 */
 	applyBlocks?(updates: readonly BlockUpdate[]): Promise<void>;
+
+	/**
+	 * Apply several blocks as ONE atomic unit, the `cursor` riding the last.
+	 *
+	 * OPTIONAL, and a different promise from `applyBlocks`: that one PACKS blocks
+	 * into as few round trips as fit and may commit them in several transactions;
+	 * this one commits all of them or none, so a fold may hand it a whole range and
+	 * the store and its cursor still agree at every boundary a crash can leave
+	 * (`applyEventStream` in `@etherfold/processor-entities` feature-detects it).
+	 * Each block is judged as `applyBlock` judges it; a refusal of any refuses all,
+	 * the store untouched. `@etherfold/state-store-indexeddb` has it.
+	 */
+	applyBlocksAtomically?(updates: readonly BlockUpdate[], cursor?: CursorWrite): Promise<void>;
 }
 
 /**
@@ -566,6 +579,8 @@ export function openForReading(store: StateStore): StateStore {
 class ClaimedStateStore implements WritableStateStore {
 	/** Present only when the store underneath has it; see `WritableStateStore.applyBlocks`. */
 	readonly applyBlocks?: (updates: readonly BlockUpdate[]) => Promise<void>;
+	/** Present only when the store underneath has it; see `WritableStateStore.applyBlocksAtomically`. */
+	readonly applyBlocksAtomically?: (updates: readonly BlockUpdate[], cursor?: CursorWrite) => Promise<void>;
 	/**
 	 * THE QUERY LAYER'S TWO READS, present only when the store underneath has them:
 	 * its accessor (ADR-0099) and its tip. Neither is part of the seam (the
@@ -589,6 +604,10 @@ class ClaimedStateStore implements WritableStateStore {
 	) {
 		const packing = (inner as Partial<WritableStateStore>).applyBlocks;
 		if (typeof packing === 'function') this.applyBlocks = (updates) => packing.call(inner, updates);
+		const atomically = (inner as Partial<WritableStateStore>).applyBlocksAtomically;
+		if (typeof atomically === 'function') {
+			this.applyBlocksAtomically = (updates, cursor) => atomically.call(inner, updates, cursor);
+		}
 		const queryable = inner as {accessor?: (options?: never) => unknown};
 		if (typeof queryable.accessor === 'function') {
 			const accessor = queryable.accessor;

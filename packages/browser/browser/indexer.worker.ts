@@ -153,6 +153,16 @@ function announcingWrites(store: WritableStateStore): WritableStateStore {
 		get(target, property) {
 			const value = Reflect.get(target, property) as unknown;
 			if (typeof value !== 'function') return value;
+			if (property === 'applyBlocksAtomically') {
+				// several blocks in ONE write (a fold applying a range): each is about to be
+				// written, and each landed, together
+				return async (updates: readonly {block: {number: number}}[], ...rest: unknown[]) => {
+					for (const update of updates) report({wrote: 'starting', block: update.block.number});
+					const applied = await (value as (...all: unknown[]) => Promise<unknown>).apply(target, [updates, ...rest]);
+					for (const update of updates) report({wrote: 'landed', block: update.block.number});
+					return applied;
+				};
+			}
 			if (property !== 'applyBlock') return value.bind(target);
 			return async (...args: unknown[]) => {
 				const block = args[0] as {number: number};

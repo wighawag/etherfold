@@ -21,10 +21,11 @@ import type {EntityId, Mutation, NormalizedEntity} from './types.js';
  * load-bearing rather than theoretical: on the real stratagems stream, 16,871 of
  * 66,113 reads were served from the block's own staging area.
  *
- * Blocks below the one being processed are always already flushed, because a
- * block is applied before the next block's handlers run: one block is exactly
- * one atomic unit. So `get` never has to reason about more than the current
- * block.
+ * Blocks below the one being processed are already flushed to whatever this
+ * context reads from: the store itself, when a block is applied before the next
+ * block's handlers run, or an overlay of the earlier blocks of a batch (a fold
+ * applying a range as one unit, `applyEventStream`'s rule 8). So `get` never has
+ * to reason about more than the current block.
  *
  * Reads are uniformly async, on every backend. The alternative, typing them as
  * `T | Promise<T>`, is infectious at every call site for the benefit of saving a
