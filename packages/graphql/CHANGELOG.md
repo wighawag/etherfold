@@ -1,5 +1,14 @@
 # @etherfold/graphql
 
+## 0.2.5
+
+### Patch Changes
+
+- Updated dependencies [ac0b0b0]
+  - @etherfold/browser@0.15.0
+  - @etherfold/accessor@0.2.0
+  - @etherfold/state-store@0.8.0
+
 ## 0.2.4
 
 ### Patch Changes

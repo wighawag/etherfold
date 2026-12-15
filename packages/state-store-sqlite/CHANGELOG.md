@@ -1,5 +1,13 @@
 # @etherfold/state-store-sqlite
 
+## 0.5.4
+
+### Patch Changes
+
+- Updated dependencies [ac0b0b0]
+  - @etherfold/accessor@0.2.0
+  - @etherfold/state-store@0.8.0
+
 ## 0.5.3
 
 ### Patch Changes

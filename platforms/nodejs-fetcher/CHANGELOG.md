@@ -1,5 +1,13 @@
 # @etherfold/platform-nodejs-fetcher
 
+## 0.2.7
+
+### Patch Changes
+
+- Updated dependencies [ac0b0b0]
+  - @etherfold/core@0.13.1
+  - @etherfold/fetcher-host@0.3.2
+
 ## 0.2.6
 
 ### Patch Changes
