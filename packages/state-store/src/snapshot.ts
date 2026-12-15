@@ -14,7 +14,7 @@ import type {EntityIdPrefix, Listing} from './listing.js';
 import type {SeamRecordKey} from './records.js';
 import {assertRetained, type PruneOptions, type PruneReport} from './retention.js';
 import type {StateStoreBackend} from './store.js';
-import type {BlockPointer, EntityId, Mutation, NormalizedEntity} from './types.js';
+import type {BlockPointer, BlockUpdate, EntityId, Mutation, NormalizedEntity} from './types.js';
 
 /**
  * ## Starting from state somebody else computed, without claiming their history
@@ -247,6 +247,8 @@ export class SnapshotAwareStateStore implements StateStoreBackend {
 	readonly blockAt?: QueryReads['blockAt'];
 	readonly blockOf?: QueryReads['blockOf'];
 	readonly revertSequence?: QueryReads['revertSequence'];
+	/** Present only when the store underneath has it (`WritableStateStore.applyBlocksAtomically`). */
+	readonly applyBlocksAtomically?: (updates: readonly BlockUpdate[], cursor?: CursorWrite) => Promise<void>;
 
 	/** Use `openSnapshotAware`, which recovers a previously recorded origin. */
 	constructor(
@@ -261,6 +263,15 @@ export class SnapshotAwareStateStore implements StateStoreBackend {
 			this.accessor = (options) => this.floored(accessor.call(inner, options));
 		}
 		Object.assign(this, forwardedQueryReads(inner));
+		const atomically = (inner as {applyBlocksAtomically?: SnapshotAwareStateStore['applyBlocksAtomically']})
+			.applyBlocksAtomically;
+		if (typeof atomically === 'function') {
+			this.applyBlocksAtomically = async (updates, cursor) => {
+				await atomically.call(inner, updates, cursor);
+				const last = updates[updates.length - 1]?.block.number;
+				if (last !== undefined && (this.knownTip === undefined || last > this.knownTip)) this.knownTip = last;
+			};
+		}
 	}
 
 	/** The block this store's contents came from, or `undefined` if it computed them itself. */

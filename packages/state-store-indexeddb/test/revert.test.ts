@@ -48,9 +48,10 @@ describe('a revert is two index range scans', () => {
 			log.stop();
 		}
 
-		expect(cursors(log).map((request) => request.on)).toEqual(['lower', 'upper']);
-		// leg A: the two versions block 101 opened. leg B: the one it closed.
-		// 200 untouched rows are not read at all.
+		// leg A: the `lower` index of the live rows and of the closed versions (the
+		// two rows block 101 opened are live, so they are in `current`). leg B: the
+		// one version it closed. 200 untouched rows are not read at all.
+		expect(cursors(log).map((request) => request.on)).toEqual(['lower', 'lower', 'upper']);
 		expect(log.recordsVisited).toBe(3);
 	});
 

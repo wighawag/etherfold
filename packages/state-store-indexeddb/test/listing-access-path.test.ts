@@ -113,7 +113,7 @@ describe('the listing is a key range, not a scan with a filter', () => {
 		expect(log.recordsVisited).toBe(2);
 	});
 
-	it('reads the historical listing off the versions, in the same range shape', async () => {
+	it('reads the historical listing off the live rows and the closed versions, in the same range shape', async () => {
 		const store = await withCrowdedStore();
 		const log = recordAccess();
 		try {
@@ -122,14 +122,17 @@ describe('the listing is a key range, not a scan with a filter', () => {
 			log.stop();
 		}
 
-		expect(cursors(log)).toHaveLength(1);
-		expect(cursors(log)[0].on).toBe('versions');
-		expect(boundsOf(cursors(log)[0].query)).toEqual({
-			lower: ['placement', '7'],
-			upper: ['placement', '7', []],
-			lowerOpen: false,
-			upperOpen: false,
-		});
+		// the live version is kept only in `current`, so an as-of listing merges the
+		// two stores, one cursor each, over the same range
+		expect(cursors(log).map((cursor) => cursor.on)).toEqual(['current', 'versions']);
+		for (const cursor of cursors(log)) {
+			expect(boundsOf(cursor.query)).toEqual({
+				lower: ['placement', '7'],
+				upper: ['placement', '7', []],
+				lowerOpen: false,
+				upperOpen: false,
+			});
+		}
 	});
 });
 

@@ -2,14 +2,18 @@ import type {Abi, FoldReporter, LastSync, LogEvent} from '@etherfold/core';
 import {
 	createMutationContext,
 	normalizeBlockHash,
+	type BlockPointer,
+	type BlockUpdate,
+	type CursorWrite,
 	type Mutation,
 	type MutationContext,
+	type MutationContextBase,
 	type StateStore,
 	type WritableStateStore,
 } from '@etherfold/state-store';
 import {logs} from 'named-logs';
 import {serializeLastSync, syncedThrough} from './cursor.js';
-import {blockPointer, forkPoint, groupByBlock} from './stream.js';
+import {blockPointer, forkPoint, groupByBlock, type BlockOfEvents} from './stream.js';
 import type {EntityProcessor} from './types.js';
 
 const logger = logs('@etherfold/processor-entities');
@@ -129,6 +133,11 @@ export async function runHandlers<ABI extends Abi, ProcessorConfig>(
  *    in `@etherfold/core`, which relays it, because core cannot import the
  *    storage seam that owns the rule (ADR-0016). So it equals the hash the query
  *    layer reads back out of the store (`extensions.blockHash`) byte for byte.
+ *
+ * 8. **Several blocks are one atomic unit where the store can commit one**
+ *    (`applyBlocksAtomically`): a fold catching up then pays one transaction per
+ *    batch rather than per block. Rule 4 still holds at every batch boundary, and
+ *    rule 5 reports each block once its batch committed. See `applyInBatches`.
  */
 export async function applyEventStream<ABI extends Abi, ProcessorConfig>(
 	store: WritableStateStore,
@@ -149,26 +158,17 @@ export async function applyEventStream<ABI extends Abi, ProcessorConfig>(
 	}
 
 	const blocks = groupByBlock(eventStream);
-	for (const [index, block] of blocks.entries()) {
-		const mutations = await runBlockHandlers(store, processor, block.events, config);
-		// The LAST block carries the stream's own cursor rather than a truncated one:
-		// the stream covered every block up to `lastToBlock`, so the heights above it
-		// carry none of our logs and there is nothing left to apply between them.
-		const write =
-			cursor &&
-			(index === blocks.length - 1
-				? {key: cursor.key, value: serializeLastSync(cursor.lastSync)}
-				: {key: cursor.key, value: serializeLastSync(syncedThrough(cursor.lastSync, block.number))});
-		const pointer = blockPointer(block);
-		await store.applyBlock(pointer, mutations, write);
-		report?.({
-			kind: 'applied',
-			block: block.number,
-			// the hash as the store RECORDED it (every backend normalises on write), so a
-			// reader that pins a re-read to it is answered by that block: see rule 7
-			hash: normalizeBlockHash(pointer.hash),
-			entities: entitiesTouchedBy(mutations),
-		});
+	const atomically = store.applyBlocksAtomically;
+	if (atomically && blocks.length > 1) {
+		await applyInBatches(store, atomically.bind(store), processor, blocks, config, cursor, report);
+	} else {
+		for (const [index, block] of blocks.entries()) {
+			const mutations = await runBlockHandlers(store, processor, block.events, config);
+			const write = cursor && cursorFor(cursor, blocks, index);
+			const pointer = blockPointer(block);
+			await store.applyBlock(pointer, mutations, write);
+			reportApplied(report, pointer, mutations);
+		}
 	}
 
 	// A stream with no blocks in it is still progress: a range that carried none of
@@ -177,6 +177,93 @@ export async function applyEventStream<ABI extends Abi, ProcessorConfig>(
 	// needed: nothing was applied, so a crash here costs a re-scan and not a wedge.
 	if (cursor && blocks.length === 0) {
 		await store.writeCursor(cursor.key, serializeLastSync(cursor.lastSync));
+	}
+}
+
+/** The most blocks, and mutations, one atomic batch carries: what the handlers' overlay holds in memory. */
+const BATCH_BLOCKS = 256;
+const BATCH_MUTATIONS = 5_000;
+
+type Grouped<ABI extends Abi> = BlockOfEvents<ABI>[];
+
+/**
+ * The cursor that describes block `index` of the stream: the LAST block carries
+ * the stream's own cursor rather than a truncated one (the stream covered every
+ * block up to `lastToBlock`, so the heights above it carry none of our logs).
+ */
+function cursorFor<ABI extends Abi>(
+	cursor: {key: string; lastSync: LastSync<ABI>},
+	blocks: Grouped<ABI>,
+	index: number,
+): CursorWrite {
+	return index === blocks.length - 1
+		? {key: cursor.key, value: serializeLastSync(cursor.lastSync)}
+		: {key: cursor.key, value: serializeLastSync(syncedThrough(cursor.lastSync, blocks[index].number))};
+}
+
+function reportApplied(report: FoldReporter | undefined, pointer: BlockPointer, mutations: readonly Mutation[]): void {
+	report?.({
+		kind: 'applied',
+		block: pointer.number,
+		// the hash as the store RECORDED it (every backend normalises on write), so a
+		// reader that pins a re-read to it is answered by that block: see rule 7
+		hash: normalizeBlockHash(pointer.hash),
+		entities: entitiesTouchedBy(mutations),
+	});
+}
+
+/**
+ * RULE 8: A RANGE OF BLOCKS IS ONE ATOMIC UNIT where the store can commit one
+ * (`applyBlocksAtomically`): what a fold catching up hands over, so a range costs
+ * one transaction instead of one per block (on IndexedDB, two round trips and one
+ * commit for the batch).
+ *
+ * Block N+1's handlers must read the state block N left, before block N is
+ * written, so the batch's handlers run over an OVERLAY: one staging area holding
+ * every earlier block of the batch over the store, and each block's handlers in a
+ * staging area of their own over it, exactly the read-your-writes a block already
+ * had within itself. Each block's mutations stay its own, so the store records
+ * the same versions, block by block, as applying them one at a time. The cursor
+ * rides the batch's last block, so the store and the cursor agree at every
+ * boundary a crash can leave; a refusal, or a handler that throws, leaves the
+ * whole batch unapplied and unreported. Blocks are reported after their batch
+ * committed, in order.
+ */
+async function applyInBatches<ABI extends Abi, ProcessorConfig>(
+	store: WritableStateStore,
+	atomically: NonNullable<WritableStateStore['applyBlocksAtomically']>,
+	processor: EntityProcessor<ABI, ProcessorConfig>,
+	blocks: Grouped<ABI>,
+	config: ProcessorConfig,
+	cursor: {key: string; lastSync: LastSync<ABI>} | undefined,
+	report: FoldReporter | undefined,
+): Promise<void> {
+	let start = 0;
+	while (start < blocks.length) {
+		const overlay = createMutationContext(store);
+		const base: MutationContextBase = {
+			declarations: store.declarations,
+			getCurrent: overlay.state.get,
+			listCurrent: overlay.state.list,
+		};
+		const updates: BlockUpdate[] = [];
+		let held = 0;
+		let index = start;
+		for (; index < blocks.length && updates.length < BATCH_BLOCKS && held < BATCH_MUTATIONS; index++) {
+			const block = blocks[index];
+			const staged = createMutationContext(base);
+			await runHandlers(staged.state, processor, block.events, config);
+			const mutations = staged.mutations();
+			for (const mutation of mutations) {
+				if (mutation.type === 'upsert') overlay.state.set(mutation.entity, mutation.id, mutation.values);
+				else overlay.state.delete(mutation.entity, mutation.id);
+			}
+			updates.push({block: blockPointer(block), mutations});
+			held += mutations.length;
+		}
+		await atomically(updates, cursor && cursorFor(cursor, blocks, index - 1));
+		for (const {block, mutations} of updates) reportApplied(report, block, mutations);
+		start = index;
 	}
 }
 

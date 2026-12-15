@@ -109,3 +109,27 @@ export function deleteDatabase(name: string, factory: IDBFactory = indexedDB): P
 			reject(new Error(`deleting IndexedDB database ${JSON.stringify(name)} is blocked by an open connection.`));
 	});
 }
+
+/**
+ * A cursor walked one step at a time by its caller, so two cursors can be merged.
+ *
+ * `first` answers the cursor's first position; `next(cursor)` moves it and answers
+ * the next, `null` past the end. Each step is an IndexedDB request, so awaiting it
+ * keeps the transaction active (see the rule at the top of this file).
+ */
+export function stepper<T extends IDBCursor>(req: IDBRequest<T | null>) {
+	const answer = () =>
+		new Promise<T | null>((resolve, reject) => {
+			req.onsuccess = () => resolve(req.result);
+			req.onerror = () => reject(req.error);
+		});
+	const first = answer();
+	return {
+		first,
+		next(cursor: T): Promise<T | null> {
+			const answered = answer();
+			cursor.continue();
+			return answered;
+		},
+	};
+}

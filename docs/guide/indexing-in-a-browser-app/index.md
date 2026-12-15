@@ -85,6 +85,23 @@ The host starts indexing on its own as soon as it has a provider and a source. W
 
 When the app CONTROLS the chain (a node in the tab, a node in the app, a local dev chain), it knows of a block the moment it gets the receipt, and the host does not have to find it on its next poll: call `indexer.wake()` after each receipt and the fold follows within one cycle instead of within `tipIntervalInSeconds` (four by default). A wake that arrives while a cycle is in flight skips the rest after that cycle once, so no block is left waiting out an interval, and any number of wakes during one cycle cost one more cycle. It is a hint and never a start: a stopped host stays stopped, and a tab the [tab election](#one-tab-indexes-and-the-others-read-opt-into-the-tab-election) made a reader ignores it (the indexing tab is another one, and it finds the block on its own poll). A remote chain is still polled, so an app that never calls it loses nothing. On the main thread the hook has the same verb (`indexer.wake()` on `createIndexerState`).
 
+How often to wake is a cost decision as well as a latency one. A host folds whatever a wake hands it, and a stream of several blocks is folded as ONE transaction where the store can commit one (the IndexedDB store can), so waking once when a turn or a cycle ends costs far less than waking on every receipt: on a Pixel 8a, a heavy conquest cycle of 14 blocks costs 103 ms folded together against 259 folded block by block (`docs/spikes/what-the-fold-costs-to-write-on-a-phone/`). With the [optimistic fold](#folding-your-own-receipts-before-the-indexer-does) showing the tab's own moves at once, the indexed state does not have to follow every block.
+
+**When the chain runs in the tab** (an offline world), the state does not have to be durable either: keep the stream on disk (`keepStreamOnIndexedDB`) and the state in memory, and a reload re-folds the stored stream without asking the chain for anything it already answered.
+
+```ts
+import {MemoryStateStore, openForWriting} from '@etherfold/state-store';
+
+const createState = async () =>
+	openForWriting(
+		await createBrowserStateStore(processor.entities, {
+			backend: (entities) => new MemoryStateStore(entities, {retention: 'revert-only', finalityDepth: 12}),
+		}),
+	);
+```
+
+On the same phone that cycle then costs 15 ms folded together (84 block by block), and the price moves to the reload: 15 to 20 ms per heavy cycle the world has played, most of it decoding the stored logs (2.2 to 3.0 s for 150 heavy cycles). Use `MemoryStateStore`, not the light patch store, whose cost grows with the state. A memory store is one tab's: a reader in another tab cannot open it.
+
 ### The provider and the settings: from the tab, or from the entry
 
 A provider is an object with methods, so it cannot be cloned into a worker; a `MessagePort` can be transferred into one. So the provider crosses as a port speaking [`@eip-1193/over-port`](https://www.npmjs.com/package/@eip-1193/over-port), and errors keep their `code` and `data` on the way, so a node's range hint or archive refusal is read by the fetcher exactly as from a local provider. `provider` takes one of three things:

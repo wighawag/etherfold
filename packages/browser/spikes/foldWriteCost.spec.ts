@@ -31,6 +31,8 @@ const RESULTS = join(HERE, '../../../docs/spikes/what-the-fold-costs-to-write-on
 const CYCLES = Number(process.env.CYCLES ?? '60');
 const LABEL = process.env.LABEL ?? 'shipped';
 const RATES = (process.env.RATES ?? '1,4,6').split(',').map(Number);
+/** `BATCH=1`: each cycle's 14 blocks in one transaction, as a fold catching up applies a range. */
+const BATCH = process.env.BATCH === '1';
 
 function median(values: number[]): number {
 	const sorted = [...values].sort((a, b) => a - b);
@@ -49,7 +51,10 @@ for (const rate of RATES) {
 			try {
 				const cdp = await context.newCDPSession(page);
 				await cdp.send('Emulation.setCPUThrottlingRate', {rate});
-				const run = await harness.run({phase: 'once', params: {mode: 'fold', cycles: CYCLES, countRequests: true}});
+				const run = await harness.run({
+					phase: 'once',
+					params: {mode: 'fold', cycles: CYCLES, countRequests: true, batchPerCycle: BATCH},
+				});
 				expect(run.errors).toEqual([]);
 				const perCycle = (run.results.perCycle as number[]).slice(1);
 				const requests = (run.results.requestsPerCycle as number[]).slice(1);
@@ -58,6 +63,7 @@ for (const rate of RATES) {
 					label: LABEL,
 					engine: browserName,
 					cpuThrottling: rate,
+					blocksPerTransaction: BATCH ? 14 : 1,
 					indexedDB: 'on disk (persistent profile)',
 					cycles: CYCLES,
 					workload: 'spike 8 board, heavy: 14 blocks a cycle, 56 fleets sent and 56 landed',

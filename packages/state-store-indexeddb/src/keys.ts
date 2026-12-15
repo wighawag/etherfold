@@ -10,8 +10,8 @@ import {
  * The storage layout, which is three object stores and three indexes.
  *
  * ```
- * current   [entity, ...id]         -> {lower, values}        the tip read and the tip listing
- * versions  [entity, ...id, lower]  -> {lower, upper, values} the history, for as-of and for revert
+ * current   [entity, ...id]         -> {lower, values}        the LIVE version: tip read, tip listing
+ * versions  [entity, ...id, lower]  -> {lower, upper, values} the CLOSED versions: as-of, revert, prune
  * blocks    number                  -> {number, hash, timestamp}
  * cursors   key                     -> the opaque string the caller wrote
  * seam      'writer'                -> the token of whoever claimed this database
@@ -51,12 +51,18 @@ import {
  * the key has them: the key has them only as bytes.
  *
  * `values` is the COMPLETE row (id columns and every declared field, unlisted
- * ones NULL), so a version means the same thing here as everywhere else. It is
- * duplicated between `current` and `versions` for the live version, which is the
- * shape the measurements in `work/notes/findings/sqlite-in-the-browser.md` were
- * taken on: it buys a tip read that is ONE `get` (305 us on Chromium, against
- * 1,246 for the wasm-SQLite candidate) and a tip listing that never reads a
- * superseded version, and it costs one extra copy of the live set.
+ * ones NULL), so a version means the same thing here as everywhere else.
+ *
+ * **The live version is kept ONCE, in `current`, and `versions` holds only closed
+ * ones** (since `SCHEMA_VERSION` 3). It used to be in both, which is the shape the
+ * measurements in `work/notes/findings/sqlite-in-the-browser.md` were taken on,
+ * and it cost every update a third write (open the new version beside the live
+ * row). Now an update is two writes (close the old version into `versions`, put the
+ * new row in `current`), a new row one, a delete two, which is what a phone pays
+ * per request (`docs/spikes/what-the-fold-costs-to-write-on-a-phone/`). The tip
+ * read is still ONE `get` and the tip listing still never reads a superseded
+ * version; an as-of read asks `current` and `versions` together, in one round
+ * trip, and a revert moves a version the dead branch closed back into `current`.
  */
 
 /**
@@ -72,6 +78,8 @@ import {
  * - **1**: the stores above, with id columns as STRING keys (UTF-16 key order).
  * - **2**: id columns as their UTF-8 BYTES (`idKey`), so the key order is the
  *   listing's order (ADR-0021).
+ * - **3**: the live version only in `current` (with a `lower` index for a revert),
+ *   `versions` holding closed versions only.
  *
  * Nothing climbs a ladder between them. `upgrade` (in `store.ts`) DISCARDS a
  * database written below `KEY_LAYOUT_SINCE` and rebuilds it empty, rather than
@@ -81,16 +89,16 @@ import {
  * Adding a store stays CONVERGENT (every creation is `contains`-guarded), so a
  * bump for a new store needs no per-step branch either.
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /**
- * The first `SCHEMA_VERSION` whose keys this code can read: an existing
- * database at a lower version was written with id columns as string keys and is
- * discarded at the version change, never read. Raise it (to the new
+ * The first `SCHEMA_VERSION` whose layout this code can read: an existing
+ * database at a lower version (id columns as string keys, or the live version
+ * duplicated into `versions`) is discarded at the version change, never read. Raise it (to the new
  * `SCHEMA_VERSION`) only when the key layout changes again; a new object store
  * does not.
  */
-export const KEY_LAYOUT_SINCE = 2;
+export const KEY_LAYOUT_SINCE = 3;
 export const CURRENT = 'current';
 export const VERSIONS = 'versions';
 export const BLOCKS = 'blocks';
@@ -142,23 +150,29 @@ export const WRITER_KEY = 'writer';
 export const HASH_INDEX = 'hash';
 /**
  * Revert leg A: the versions a fork opened. Range scan, never a scan of the store.
+ * The same name on `versions` (closed versions opened above the fork) and on
+ * `current` (`CURRENT_LOWER_INDEX`, live rows opened above it).
  */
 export const LOWER_INDEX = 'lower';
+/** Revert leg A on the live rows: `current` by the block each row opened at. */
+export const CURRENT_LOWER_INDEX = 'lower';
 /**
  * Revert leg B and the prune: the versions that were CLOSED, ordered by when.
  *
- * A live version has `upper: null`, which is not a valid IndexedDB key, so it is
- * not in this index at all. That is not a trick, it is the property the prune
- * needs most: the LIVE version of an entity is the current state however old it
- * is, and a prune written as "drop what is older than the floor" destroys it. It
- * cannot be reached from here.
+ * A live version is not in `versions` at all (it is in `current`), so it is not
+ * in this index. That is the property the prune needs most: the LIVE version of
+ * an entity is the current state however old it is, and a prune written as "drop
+ * what is older than the floor" destroys it. It cannot be reached from here.
  */
 export const UPPER_INDEX = 'upper';
 
 /** One version: a complete row plus its half-open block-validity range. */
 export type VersionRecord = {
 	lower: number;
-	/** Exclusive; `null` means live, and keeps the record out of `UPPER_INDEX`. */
+	/**
+	 * Exclusive. Always a number in `versions` (only closed versions are stored
+	 * there); `null` only on a version a read builds from a live row.
+	 */
 	upper: number | null;
 	values: Record<string, unknown>;
 };
