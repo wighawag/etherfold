@@ -1,5 +1,18 @@
 # ethereum-indexer-cli
 
+## 0.13.2
+
+### Patch Changes
+
+- Updated dependencies [454054d]
+  - @etherfold/state-store@0.7.0
+  - @etherfold/processor-entities@0.6.0
+  - @etherfold/state-store-sqlite@0.5.3
+  - @etherfold/server@0.5.4
+  - @etherfold/fetcher-host@0.3.1
+  - @etherfold/platform-nodejs-fetcher@0.2.6
+  - @etherfold/platform-nodejs@0.3.5
+
 ## 0.13.1
 
 ### Patch Changes

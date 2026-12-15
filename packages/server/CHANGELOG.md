@@ -1,5 +1,14 @@
 # @etherfold/server
 
+## 0.5.4
+
+### Patch Changes
+
+- Updated dependencies [454054d]
+  - @etherfold/processor-entities@0.6.0
+  - @etherfold/graphql@0.2.4
+  - @etherfold/state-store-sqlite@0.5.3
+
 ## 0.5.3
 
 ### Patch Changes
