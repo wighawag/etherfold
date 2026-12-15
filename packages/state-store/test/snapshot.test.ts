@@ -700,3 +700,35 @@ describe('a reorg that reaches below the snapshot', () => {
 		expect(await store.readCursor('snapshotOrigin')).toBeUndefined();
 	});
 });
+
+describe('several blocks at once, through the snapshot-aware handle', () => {
+	/** A memory store that has the atomic verb, applying the blocks one after another. */
+	function withAtomicVerb() {
+		const inner = new MemoryStateStore([TOKEN, ACCOUNT]);
+		return Object.assign(inner, {
+			async applyBlocksAtomically(
+				updates: readonly {block: BlockPointer; mutations: Mutation[]}[],
+				cursor?: CursorWrite,
+			): Promise<void> {
+				for (const [index, update] of updates.entries()) {
+					await inner.applyBlock(update.block, update.mutations, index === updates.length - 1 ? cursor : undefined);
+				}
+			},
+		});
+	}
+
+	it('forwards the verb only where the store underneath has it', async () => {
+		expect((await fresh()).applyBlocksAtomically).toBeUndefined();
+		expect(typeof (await bootstrapped(withAtomicVerb())).applyBlocksAtomically).toBe('function');
+	});
+
+	it('moves its tip to the last block, so the history it reports grows with them', async () => {
+		const store = await bootstrapped(withAtomicVerb());
+		expect(store.capabilities.retention).toEqual({kind: 'window', blocks: 0});
+		await store.applyBlocksAtomically!(
+			[1, 2, 3].map((n) => ({block: block(TAKEN_AT + n), mutations: [owns('1', `0x${n}`, n)]})),
+		);
+		expect(store.capabilities.retention).toEqual({kind: 'window', blocks: 3});
+		expect(await store.getCurrent('token', {id: '1'})).toMatchObject({owner: '0x3'});
+	});
+});

@@ -168,8 +168,11 @@ describe('several blocks, one transaction', () => {
 	it('refuses all of them, the store untouched, when one is refused', async () => {
 		const store = await writable();
 		await store.applyBlock({number: 15, hash: '0xf', timestamp: 15}, [upsert('x', 1)]);
-		// blocks 16 and 17 are above the tip, 14 is not: nothing of the call is written
-		await expect(store.applyBlocksAtomically!(blocks(14, 3), {key: 'sync', value: 'no'})).rejects.toThrow();
+		// blocks 14, 15 and 16: 16 is above the tip, 14 is not (and 15 is recorded), so
+		// nothing of the call is written
+		await expect(store.applyBlocksAtomically!(blocks(14, 3), {key: 'sync', value: 'no'})).rejects.toThrow(
+			/not above the recorded tip 15/,
+		);
 		expect(await store.getCurrent('row', {id: 'a'})).toBeUndefined();
 		expect(await store.readCursor('sync')).toBeUndefined();
 		// a hash already recorded, in the middle of the call
