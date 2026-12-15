@@ -85,6 +85,14 @@ export type StagedBlock = {
 };
 
 /**
+ * The three reads a staging area falls through to: a `StateStore` has them, and so
+ * does anything else that answers the tip by id and by prefix (an optimistic
+ * overlay over a port's reads, `createOptimisticFold` in
+ * `@etherfold/processor-entities`).
+ */
+export type MutationContextBase = Pick<StateStore, 'declarations' | 'getCurrent' | 'listCurrent'>;
+
+/**
  * Open a staging area over a store, for exactly one block.
  *
  * This is implemented ONCE, above the backend interface, which is why
@@ -92,7 +100,7 @@ export type StagedBlock = {
  * wired in. A backend cannot get it subtly wrong because a backend does not
  * implement it.
  */
-export function createMutationContext(store: StateStore): StagedBlock {
+export function createMutationContext(store: MutationContextBase): StagedBlock {
 	const pending = new Map<string, Mutation>();
 	const keyOf = (entity: string, id: EntityId): string => entityKey(mustGet(store.declarations, entity), id);
 

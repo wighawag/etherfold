@@ -373,6 +373,30 @@ export class LogEventFetcher<ABI extends Abi> extends RangeLogFetcher {
 		return {events, toBlockUsed};
 	}
 
+	/**
+	 * The logs among `logs` that this source's fetch REQUESTS, decoded as a fetch
+	 * decodes them: what an `eth_getLogs` for this source would have returned out
+	 * of a receipt the caller already holds (`createLogDecoder`).
+	 *
+	 * A receipt carries every log of its transaction, from every contract, and a
+	 * fetch asks only for this source's addresses and event topics. Handing a
+	 * processor the rest would run `handleUnparsedEvent` on logs the indexer never
+	 * sees, so they are DROPPED here rather than passed on with a `decodeError`.
+	 * What is not applied: argument filters and declared block ranges, which narrow
+	 * a request further on the node's side.
+	 */
+	decodeRequested(logs: readonly IncludedEIP1193Log[]): LogEvent<ABI>[] {
+		const addresses = this.contractAddresses && new Set(this.contractAddresses.map(normalizeAddress));
+		const topics = this.eventNameTopics && new Set(this.eventNameTopics.map((topic) => topic.toLowerCase()));
+		return this.parse(
+			logs.filter(
+				(log) =>
+					(!addresses || addresses.has(normalizeAddress(log.address))) &&
+					(!topics || (log.topics[0] !== undefined && topics.has(log.topics[0].toLowerCase()))),
+			),
+		);
+	}
+
 	parse(logs: IncludedEIP1193Log[]): LogEvent<ABI>[] {
 		const events: LogEvent<ABI>[] = [];
 		for (let i = 0; i < logs.length; i++) {
