@@ -314,6 +314,17 @@ describe('a dedicated-worker host whose entry builds no provider', () => {
 	 * built in the entry and once handed over as a port, and compares what the node
 	 * was ASKED: a hint lost on the way across would show as a different range.
 	 */
+	/**
+	 * The ranges asked on the way TO the tip, through the first answered one that
+	 * reaches it: what a range hint or a refusal shapes. A host at the tip goes on
+	 * re-reading its finality window every rest, and how many of those land before
+	 * the case reads the list is a matter of timing, not of the port.
+	 */
+	function catchUp<Range extends {to: number; refused?: unknown}>(asked: readonly Range[]): Range[] {
+		const reached = asked.findIndex((range) => range.to >= BRANCH_A_TIP && !range.refused);
+		return reached < 0 ? [...asked] : asked.slice(0, reached + 1);
+	}
+
 	async function askedBy(handedOver: boolean, options: Parameters<typeof node>[2]) {
 		const chain = node(BRANCH_A, BRANCH_A_TIP, options);
 		const elsewhere = servedElsewhere(chain.provider);
@@ -328,7 +339,7 @@ describe('a dedicated-worker host whose entry builds no provider', () => {
 		);
 		try {
 			const progress = await until(tab.port, (p) => p.latestBlock === BRANCH_A_TIP && p.phase === 'at-tip');
-			return {progress, asked: chain.asked, applied: await appliedAcross(tab.port).catch(() => [])};
+			return {progress, asked: catchUp(chain.asked), applied: await appliedAcross(tab.port).catch(() => [])};
 		} finally {
 			tab.dispose();
 			elsewhere.close();
