@@ -81,7 +81,9 @@ const indexer = connectToIndexerHost(
 const progress = createProgressReadable(indexer); // a store, like `syncing`
 ```
 
-The host starts indexing on its own as soon as it has a provider and a source. What the tab gets is the port: typed reads (`indexer.reads`, or `createPortReadSurface` over your declarations), GraphQL if the worker entry opts in ([Querying the state](#querying-the-state-the-read-surface-or-graphql)), control (`startIndexing`, `stopIndexing`, `reconfigure`), `checkTxInclusion`, and status PUSHED to it (`indexer.onProgress`, which `createProgressReadable` wraps). What the hook publishes on `syncing.publication` and `syncing.streamSeed` reaches the tab as `progress.publication` and `progress.streamSeed`, with the same values. A failure that stops the host (a refused bundle, a seed with no keeper) is `progress.failure`, beside `phase: 'refused'`, where the main thread would have rejected `init`.
+The host starts indexing on its own as soon as it has a provider and a source. What the tab gets is the port: typed reads (`indexer.reads`, or `createPortReadSurface` over your declarations), GraphQL if the worker entry opts in ([Querying the state](#querying-the-state-the-read-surface-or-graphql)), control (`startIndexing`, `stopIndexing`, `wake`, `reconfigure`), `checkTxInclusion`, and status PUSHED to it (`indexer.onProgress`, which `createProgressReadable` wraps). What the hook publishes on `syncing.publication` and `syncing.streamSeed` reaches the tab as `progress.publication` and `progress.streamSeed`, with the same values. A failure that stops the host (a refused bundle, a seed with no keeper) is `progress.failure`, beside `phase: 'refused'`, where the main thread would have rejected `init`.
+
+When the app CONTROLS the chain (a node in the tab, a node in the app, a local dev chain), it knows of a block the moment it gets the receipt, and the host does not have to find it on its next poll: call `indexer.wake()` after each receipt and the fold follows within one cycle instead of within `tipIntervalInSeconds` (four by default). A wake that arrives while a cycle is in flight skips the rest after that cycle once, so no block is left waiting out an interval, and any number of wakes during one cycle cost one more cycle. It is a hint and never a start: a stopped host stays stopped, and a tab the [tab election](#one-tab-indexes-and-the-others-read-opt-into-the-tab-election) made a reader ignores it (the indexing tab is another one, and it finds the block on its own poll). A remote chain is still polled, so an app that never calls it loses nothing. On the main thread the hook has the same verb (`indexer.wake()` on `createIndexerState`).
 
 ### The provider and the settings: from the tab, or from the entry
 
@@ -719,6 +721,34 @@ Three statuses, not two. `'unknown'` is a real answer and collapsing it is what 
 **`state` publishes a HANDLE, not the state.** On the entities path the value the store carries is a read handle with deliberately stable identity: the same object every time, so a caller that keeps one is not defeated by an update. An update is therefore a NOTIFICATION TO RE-READ rather than a delivery of new rows, and two things follow. Read your rows through the handle inside the subscriber, rather than treating the published value as data. And do not try to diff or snapshot it: the previous value is the same object as the current one, so "what changed since last time" is not a question this store can answer, and a value captured in a closure changes underneath you. The same is true of `syncing`, which is mutated in place. If you need a before/after, derive and keep what you care about yourself at the moment you are notified.
 
 Two documented limits, both following from the unconfirmed window being *sparse* (event-bearing blocks only): a transaction that emitted no indexed event can never hit, and `'absent'` means "not in the window", so do not ask about a transaction older than it. Pass `minedAtBlock` when you have a receipt to close both.
+
+### Folding your own receipts before the indexer does
+
+When the overlay you want is simply "what the processor will make of my transaction", you do not have to write it: the receipt holds every log the indexer will fold for that transaction, and `createOptimisticFold` (`@etherfold/processor-entities`) runs the SAME processor over them, on top of the indexed state, without writing anything.
+
+```ts
+import {createLogDecoder} from '@etherfold/core';
+import {createOptimisticFold} from '@etherfold/processor-entities';
+
+const decode = createLogDecoder(source); // the indexer's source: same addresses, same ABI
+const overlay = createOptimisticFold(processor, indexer.reads, {indexedThrough: (await indexer.progress()).lastToBlock});
+
+// after each receipt: fold it, show it, wake the host
+await overlay.fold(decode(receipt.logs)); // JSON-RPC receipt logs (hex quantities)
+render(await overlay.getCurrent('system', {w: 'w', loc})); // reads fall through to the indexed state
+await indexer.wake();
+
+// on each block the host applies
+indexer.onStateMoved(async (moved) => {
+	if (moved.kind !== 'applied') return;
+	const {settled, mismatches} = await overlay.reconcile(moved.block);
+	if (settled && mismatches.length > 0) console.warn('the overlay predicted a different fold', mismatches);
+});
+```
+
+`createLogDecoder` keeps only the logs the indexer's `eth_getLogs` would have asked for (the source's addresses and event topics) and decodes them by the same rule, so a processor is not handed a log from another contract or an event the source does not request. Argument filters and declared block ranges are not applied, so a source that uses them can see a log the indexer would not. `reconcile(block)` drops what the indexer now holds: once that is every block folded, the overlay is checked row by row against the indexed state and emptied (`mismatches` empty means the overlay predicted the fold exactly); before that, it is rebuilt from the events still above `block`, over the indexed state as it stands, so a block is never counted twice for longer than one notification. conquest-bootstrap-spikes spike 11 measured what this buys on a phone: the board 60 to 116 ms after the click instead of 339 to 431.
+
+It is made for a chain the app controls, where the receipt's block is the block the indexer folds. On a remote chain a reorg can move a transaction to another block, and an overlay keyed on block numbers then shows the effect late or, for one notification, twice; use `checkTxInclusion` above to decide when to drop an overlay there.
 
 ## Hot reload: two independent axes
 

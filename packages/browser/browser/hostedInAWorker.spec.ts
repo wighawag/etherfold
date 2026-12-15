@@ -74,6 +74,7 @@ test('folds a real workload in a dedicated worker, and the tab asks how far it g
 			'reconfigure',
 			'startIndexing',
 			'stopIndexing',
+			'wake',
 		]);
 	} finally {
 		await harness.dispose();

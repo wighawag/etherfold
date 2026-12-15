@@ -87,6 +87,8 @@ export type HostBacking = {
 	startIndexing(): Promise<HostProgress>;
 	/** Stop the driver once the cycle in flight has LANDED, and answer where it stopped. */
 	stopIndexing(): Promise<HostProgress>;
+	/** A new head exists: cut the tip rest short, or skip the next one if a cycle is in flight (the `wake` case). */
+	wake(): void;
 	/** Fold a new source in a generation BESIDE the live one. */
 	reconfigure(source: IndexingSource<Abi>): Promise<HostReconfigure>;
 	/** Every generation this host holds, with the one answering reads marked. */
@@ -334,6 +336,9 @@ export function serveHostCases(access: HostAccess, backing: HostBacking, options
 				return backing.startIndexing();
 			case 'stopIndexing':
 				return backing.stopIndexing();
+			case 'wake':
+				backing.wake();
+				return undefined;
 			case 'letGo':
 				// A STOP, always: whether this tab was the last one holding the host is the
 				// shape's to decide, and a shape that must not stop for it never forwards it

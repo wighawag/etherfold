@@ -97,6 +97,7 @@ test('pushes progress from the worker to its own tab, and stops when the tab let
 			'reconfigure',
 			'startIndexing',
 			'stopIndexing',
+			'wake',
 		]);
 	} finally {
 		await harness.dispose();

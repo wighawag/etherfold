@@ -89,6 +89,7 @@ test('a tab asks about its pending transactions and a worker answers the verdict
 			'reconfigure',
 			'startIndexing',
 			'stopIndexing',
+			'wake',
 		]);
 	} finally {
 		await harness.dispose();

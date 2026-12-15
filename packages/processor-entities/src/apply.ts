@@ -3,6 +3,7 @@ import {
 	createMutationContext,
 	normalizeBlockHash,
 	type Mutation,
+	type MutationContext,
 	type StateStore,
 	type WritableStateStore,
 } from '@etherfold/state-store';
@@ -26,7 +27,22 @@ export async function runBlockHandlers<ABI extends Abi, ProcessorConfig>(
 	config: ProcessorConfig,
 ): Promise<Mutation[]> {
 	const {state, mutations} = createMutationContext(store);
+	await runHandlers(state, processor, events, config);
+	return mutations();
+}
 
+/**
+ * Run the author's handlers over `events`, in order, into a staging area the
+ * caller holds. The one dispatch rule (`on<EventName>`, an unparsed event to
+ * `handleUnparsedEvent`), shared by the fold and the optimistic overlay so the
+ * two cannot dispatch differently.
+ */
+export async function runHandlers<ABI extends Abi, ProcessorConfig>(
+	state: MutationContext,
+	processor: EntityProcessor<ABI, ProcessorConfig>,
+	events: readonly LogEvent<ABI>[],
+	config: ProcessorConfig,
+): Promise<void> {
 	for (const event of events) {
 		if ('decodeError' in event) {
 			if (processor.handleUnparsedEvent) {
@@ -39,8 +55,6 @@ export async function runBlockHandlers<ABI extends Abi, ProcessorConfig>(
 			await (handler as (...args: unknown[]) => unknown | Promise<unknown>).call(processor, state, event, config);
 		}
 	}
-
-	return mutations();
 }
 
 /**

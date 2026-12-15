@@ -230,6 +230,19 @@ export type IndexerPort = {
 	 */
 	stopIndexing(): Promise<HostProgress>;
 	/**
+	 * THERE IS A NEW HEAD: tell the host to fold now instead of finishing its rest.
+	 *
+	 * For a chain the app controls, where the tab knows of a block the moment it is
+	 * mined (it just got the receipt): call it after each receipt and the fold
+	 * follows the chain within a cycle rather than within `tipIntervalInSeconds`.
+	 * Safe to call as often as blocks come: wakes during one cycle cost one more
+	 * cycle, and a wake mid-cycle is not lost (see the `wake` case). Resolves when the
+	 * host has RECORDED the hint, not when the fold lands; watch `onStateMoved` for
+	 * that. A remote chain is still polled, so a tab that never calls this loses
+	 * nothing.
+	 */
+	wake(): Promise<void>;
+	/**
 	 * RECONFIGURE THE SOURCE, and be told what that produced.
 	 *
 	 * A reconfigure is not an outage: the new generation folds BESIDE the live one,
@@ -910,6 +923,7 @@ export function connectToIndexerHost(access: HostAccess, options?: IndexerConnec
 		},
 		startIndexing: () => request('startIndexing', undefined),
 		stopIndexing: () => request('stopIndexing', undefined),
+		wake: () => request('wake', undefined),
 		reconfigure: (update) => request('reconfigure', {source: update.source}),
 		generations: () => request('generations', undefined),
 		promotion: () => request('promotion', undefined),

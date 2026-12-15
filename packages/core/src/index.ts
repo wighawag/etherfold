@@ -47,6 +47,7 @@ export * from './reorgCounters.js';
  */
 export * from './emissionStream.js';
 export * from './logFetcher.js';
+export {createLogDecoder} from './decodeLogs.js';
 export * from './ingestClient.js';
 export * from './directIngestion.js';
 export type {RetryPolicy} from './internal/utils/retry.js';

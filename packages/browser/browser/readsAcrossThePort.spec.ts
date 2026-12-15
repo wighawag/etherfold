@@ -73,6 +73,7 @@ test('reads the store across a port to a real worker, and matches a same-thread 
 			'reconfigure',
 			'startIndexing',
 			'stopIndexing',
+			'wake',
 		]);
 		expect(run.results.readSurface).toEqual(['getAsOf', 'getCurrent', 'listAsOf', 'listCurrent']);
 	} finally {

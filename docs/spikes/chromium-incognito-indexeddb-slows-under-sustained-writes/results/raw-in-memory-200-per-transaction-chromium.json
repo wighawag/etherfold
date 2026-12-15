@@ -1,0 +1,25 @@
+{
+  "case": "raw-in-memory-200-per-transaction",
+  "engine": "chromium",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.7922.34 Safari/537.36",
+  "indexedDB": "in memory (incognito-like context)",
+  "params": {
+    "mode": "raw",
+    "blocks": 400,
+    "perBlock": 200
+  },
+  "unit": "mean ms per transaction, per window of 100",
+  "window": null,
+  "medianFirst": null,
+  "medianLast": null,
+  "growth": null,
+  "worstMedianOfTen": null,
+  "peak": 60.91,
+  "ranAt": "2026-12-15T12:58:01.549Z",
+  "series": [
+    9.5,
+    27.07,
+    45.48,
+    60.91
+  ]
+}
