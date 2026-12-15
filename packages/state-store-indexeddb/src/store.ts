@@ -281,10 +281,27 @@ export class IndexedDBStateStore implements StateStoreBackend {
 	 * nothing. The loser finds out at its next mutation, which is the point.
 	 */
 	private async claimOrCheck(tx: IDBTransaction, settled: Promise<void>, operation: string): Promise<void> {
-		const writer = tx.objectStore(SEAM);
-		if (!this.claimed) {
+		const claimed = this.claimed;
+		const held = claimed ? ((await request(tx.objectStore(SEAM).get(WRITER_KEY))) as string | undefined) : undefined;
+		this.claimOrCheckWith(tx, settled, claimed, held, operation);
+	}
+
+	/**
+	 * `claimOrCheck` over a token the caller has ALREADY read in this transaction
+	 * (`held`, read only when `claimed` said a claim had committed), so a write path
+	 * that batches its reads (`applyBlock`) claims and checks in the same round trip
+	 * as the rest.
+	 */
+	private claimOrCheckWith(
+		tx: IDBTransaction,
+		settled: Promise<void>,
+		claimed: boolean,
+		held: string | undefined,
+		operation: string,
+	): void {
+		if (!claimed) {
 			this.token ??= writerToken();
-			writer.put(this.token, WRITER_KEY);
+			tx.objectStore(SEAM).put(this.token, WRITER_KEY);
 			// only a COMMITTED claim is a claim; the rejection is swallowed because
 			// the caller is being told what happened in better words already.
 			settled.then(
@@ -293,7 +310,6 @@ export class IndexedDBStateStore implements StateStoreBackend {
 			);
 			return;
 		}
-		const held = (await request(writer.get(WRITER_KEY))) as string | undefined;
 		if (held !== this.token) throw abort(tx, settled, new StoreWriterChangedError(operation));
 	}
 
@@ -352,7 +368,8 @@ export class IndexedDBStateStore implements StateStoreBackend {
 			// checked AND encoded before the transaction opens: a semantic field is
 			// held in its canonical encoding (ADR-0098) and decoded on the way out.
 			const stored = mutation.type === 'upsert' ? encodeFieldValues(entity, mutation.values) : undefined;
-			return {mutation, entity, key: rowKey(entity, mutation.id), id, stored};
+			const key = rowKey(entity, mutation.id);
+			return {mutation, entity, key, name: keyIdentity(key), id, stored};
 		});
 
 		const db = await this.database();
@@ -362,47 +379,73 @@ export class IndexedDBStateStore implements StateStoreBackend {
 		const blocks = tx.objectStore(BLOCKS);
 		const settled = committed(tx);
 
-		// FIRST, so a writer that has lost the store is told THAT rather than
-		// whatever the block checks below would have said about a state it no longer
-		// has any business writing to.
-		await this.claimOrCheck(tx, settled, 'applyBlock');
+		// EVERY READ IN ONE ROUND TRIP. The writer token, the three block checks and the
+		// live row of each key the block touches are all issued at once and awaited
+		// together, rather than one after the other: requests in a transaction are
+		// answered in order without the page in between, so this is one trip from the
+		// page to the storage process and back instead of one per read. On a phone a
+		// trip is the expensive part of a block (conquest-bootstrap-spikes spike 11 Q6;
+		// `packages/browser/spikes/foldWriteCost.spec.ts` counts them: 22 a block on
+		// spike 8's board, 2 now). Nothing is written until every answer is in, so the
+		// checks below still refuse with the store untouched.
+		// one read per business key, however many times the block touches it
+		const keys = new Map<string, IDBValidKey[]>();
+		for (const {name, key} of planned) if (!keys.has(name)) keys.set(name, key);
+		// whether this writer had claimed when it READ the token: a claim committing
+		// while this block awaits must not make it compare a token it never read
+		const claimedAtRead = this.claimed;
+		const [held, recorded, claimed, tipCursor, previous] = await Promise.all([
+			claimedAtRead ? (request(tx.objectStore(SEAM).get(WRITER_KEY)) as Promise<string | undefined>) : undefined,
+			request(blocks.get(block.number)) as Promise<BlockRecord | undefined>,
+			request(blocks.index(HASH_INDEX).getKey(hash)),
+			// one cursor, backwards over the primary key: a single key read and no scan
+			request(blocks.openCursor(null, 'prev')),
+			Promise.all([...keys.values()].map((key) => request(current.get(key)) as Promise<CurrentRecord | undefined>)),
+		]);
 
-		const recorded = (await request(blocks.get(block.number))) as BlockRecord | undefined;
+		// FIRST, so a writer that has lost the store is told THAT rather than whatever
+		// the block checks below would have said about a state it no longer has any
+		// business writing to. A writer that has not claimed yet claims here.
+		this.claimOrCheckWith(tx, settled, claimedAtRead, held, 'applyBlock');
+
 		if (recorded) {
 			throw abort(tx, settled, blockAlreadyRecorded(block.number));
 		}
-		const claimed = await request(blocks.index(HASH_INDEX).getKey(hash));
 		if (claimed !== undefined) {
 			throw abort(tx, settled, blockHashAlreadyRecorded(hash, claimed as number));
 		}
 		// AFTER the two above, so the ordinary caller bug -- re-applying a block --
 		// keeps the message that names it, and this one answers the case those cannot:
-		// a height the tip has passed and nothing ever recorded. One cursor, backwards
-		// over the primary key, so it costs a single key read and no scan.
-		const tipCursor = await request(blocks.openCursor(null, 'prev'));
+		// a height the tip has passed and nothing ever recorded.
 		const tip = tipCursor ? (tipCursor.key as number) : undefined;
 		if (tip !== undefined && block.number <= tip) {
 			throw abort(tx, settled, blockNotAboveTip(block.number, tip));
 		}
 
-		for (const {mutation, entity, key, id, stored} of planned) {
-			const previous = (await request(current.get(key))) as CurrentRecord | undefined;
+		// the live row of each key AS THIS BLOCK LEAVES IT, so a second mutation of one
+		// key in the block closes what the first wrote, exactly as reading it back
+		// after the first write would have
+		const live = new Map<string, CurrentRecord | undefined>(
+			[...keys.keys()].map((name, index) => [name, previous[index]]),
+		);
+		for (const {mutation, entity, key, name, id, stored} of planned) {
+			const before = live.get(name);
 			// close the live version AT this block: the range is half-open, so the
 			// version that was live is readable as of every block below this one.
-			if (previous) {
-				versions.put(
-					{lower: previous.lower, upper: block.number, values: previous.values},
-					versionKey(key, previous.lower),
-				);
+			if (before) {
+				versions.put({lower: before.lower, upper: block.number, values: before.values}, versionKey(key, before.lower));
 			}
 			if (mutation.type === 'upsert') {
 				const values = completeRow(entity, id, stored);
-				current.put({lower: block.number, values}, key);
+				const record: CurrentRecord = {lower: block.number, values};
+				current.put(record, key);
 				versions.put({lower: block.number, upper: null, values}, versionKey(key, block.number));
-			} else if (previous) {
+				live.set(name, record);
+			} else if (before) {
 				// a delete is ONLY the close: no version is opened, so the entity is
 				// absent from this block onward and fully readable as of any earlier one.
 				current.delete(key);
+				live.set(name, undefined);
 			}
 		}
 
@@ -973,6 +1016,22 @@ function upgrade(db: IDBDatabase, _transaction: IDBTransaction, oldVersion: numb
 		const blocks = db.createObjectStore(BLOCKS, {keyPath: 'number'});
 		blocks.createIndex(HASH_INDEX, 'hash', {unique: true});
 	}
+}
+
+/**
+ * One string per distinct IndexedDB KEY, built from the key itself (its UTF-8 id
+ * bytes) rather than from the id strings, so two ids IndexedDB stores under one
+ * key (strings differing only in lone surrogates encode alike) are one row here too.
+ */
+function keyIdentity(key: readonly IDBValidKey[]): string {
+	// one char per byte: cheap, and two keys are the same string exactly when IndexedDB
+	// compares them equal ('/' cannot be confused, since every part is length-prefixed)
+	return key
+		.map((part) => {
+			const text = part instanceof Uint8Array ? String.fromCharCode(...part) : String(part);
+			return `${text.length}:${text}`;
+		})
+		.join('/');
 }
 
 /** The seam record the revert sequence is kept under (`SeamRecordKey`, `@etherfold/state-store`). */

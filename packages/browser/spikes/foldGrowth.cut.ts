@@ -47,6 +47,8 @@ type Params = {
 	newSystemsPerCycle?: number;
 	keepLandings?: boolean;
 	sleep?: number;
+	/** Count the IndexedDB requests of each cycle, and the round trips on its critical path. */
+	countRequests?: boolean;
 	/** raw only */
 	blocks?: number;
 	perBlock?: number;
@@ -97,7 +99,11 @@ function deleteDatabase(name: string): Promise<void> {
 
 type State = ReturnType<typeof createMutationContext>['state'];
 
+const requestsPerCycle: number[] = [];
+const roundTripsPerCycle: number[] = [];
+
 async function fold(params: Params): Promise<number[]> {
+	if (params.countRequests) countRequests();
 	const cycles = params.cycles ?? 150;
 	const blocksPerCycle = params.blocksPerCycle ?? 14;
 	const fleetsPerCycle = params.fleetsPerCycle ?? 56;
@@ -145,6 +151,8 @@ async function fold(params: Params): Promise<number[]> {
 			inFlight = sent;
 
 			const perBlock = Math.ceil(events.length / (blocksPerCycle - 1));
+			counts.requests = 0;
+			counts.roundTrips = 0;
 			const started = performance.now();
 			let idled = 0;
 			for (let b = 0; b < blocksPerCycle; b++) {
@@ -162,6 +170,10 @@ async function fold(params: Params): Promise<number[]> {
 				if (params.sleep) idled += await idle(params.sleep);
 			}
 			perCycle.push(performance.now() - started - idled);
+			requestsPerCycle.push(counts.requests);
+			roundTripsPerCycle.push(counts.roundTrips);
+			counts.requests = 0;
+			counts.roundTrips = 0;
 		}
 	} finally {
 		await store.close();
@@ -213,6 +225,49 @@ async function raw(params: Params): Promise<number[]> {
 	return perWindow;
 }
 
+/**
+ * IndexedDB requests, and ROUND TRIPS: a request issued while handling another
+ * request's success, in the same transaction, waited for that answer, so it is one
+ * more trip from the page to the storage process and back on the critical path.
+ * Requests issued together (before any answer) are one trip. On a phone each trip
+ * is an IPC hop to a slower storage process, so it is the count that matters.
+ */
+const counts = {requests: 0, roundTrips: 0};
+function countRequests(): void {
+	const answered = new WeakMap<IDBTransaction, boolean>();
+	const wrap = (proto: object, method: string) => {
+		const original = (proto as Record<string, unknown>)[method] as (...args: unknown[]) => IDBRequest;
+		(proto as Record<string, unknown>)[method] = function (this: unknown, ...args: unknown[]) {
+			const request = original.apply(this, args);
+			const tx = request.transaction;
+			counts.requests++;
+			if (tx) {
+				if (answered.get(tx) !== false) {
+					counts.roundTrips++;
+					answered.set(tx, false);
+				}
+				request.addEventListener('success', () => answered.set(tx, true));
+			}
+			return request;
+		};
+	};
+	for (const method of [
+		'get',
+		'getKey',
+		'put',
+		'add',
+		'delete',
+		'openCursor',
+		'openKeyCursor',
+		'getAll',
+		'getAllKeys',
+		'count',
+	]) {
+		wrap(IDBObjectStore.prototype, method);
+		wrap(IDBIndex.prototype, method);
+	}
+}
+
 const cut: CodeUnderTest = {
 	name: 'fold-growth',
 	async run(ctx: RunContext): Promise<RunResult> {
@@ -224,7 +279,12 @@ const cut: CodeUnderTest = {
 		} catch (error) {
 			errors.push(String((error as Error)?.stack ?? error));
 		}
-		return {results: {perCycle}, timings: [], errors, env: captureEnv()};
+		return {
+			results: {perCycle, ...(params.countRequests ? {requestsPerCycle, roundTripsPerCycle} : {})},
+			timings: [],
+			errors,
+			env: captureEnv(),
+		};
 	},
 };
 
