@@ -12,7 +12,7 @@ import {
 	type SnapshotAwareStateStore,
 	type StateStoreBackend,
 } from '@etherfold/state-store';
-import {createStore, get, set, type UseStore} from 'idb-keyval';
+import {createStore, del, get, set, type UseStore} from 'idb-keyval';
 import {logs} from 'named-logs';
 
 const namedLogger = logs('@etherfold/browser');
@@ -29,12 +29,19 @@ const SNAPSHOT_KEY = 'latest';
 export type MemoryStateStoreOptions = {
 	/**
 	 * What the store keeps of superseded versions. Defaults to a window of 64
-	 * blocks (`{blocks: 64}`): enough for a reader that pins its reads to a recent
+	 * blocks (`{blocks: 64}`, or the finality depth when that is larger): enough for a reader that pins its reads to a recent
 	 * block (a query by `block: {hash}`) and for a reorg within it, and pruned by the
 	 * host past it, so memory does not grow with the game.
 	 */
 	readonly retention?: RetentionSetting;
-	/** The finality depth, which is the floor of a `revert-only` store and how far behind the tip a snapshot is cut. */
+	/**
+	 * The finality depth: set it to the stream's (`config.stream.finality`). It is
+	 * the floor of the store's retention, and how far behind the store's tip a
+	 * snapshot is cut, so no reorg the indexer can still see reaches below a saved
+	 * snapshot (a revert below one is refused, `RevertBeyondSnapshotError`). Absent,
+	 * it is 0: right for a chain that cannot reorg (one running in the tab), wrong
+	 * for any other.
+	 */
 	readonly finalityDepth?: number;
 	/**
 	 * SAVE A SNAPSHOT of the state to IndexedDB, so a reload restores it and
@@ -97,7 +104,7 @@ export async function createMemoryStateStore(
 	options: MemoryStateStoreOptions = {},
 ): Promise<BrowserMemoryStateStore> {
 	const memory = new MemoryStateStore(declarations, {
-		retention: options.retention ?? {blocks: 64},
+		retention: options.retention ?? {blocks: Math.max(64, options.finalityDepth ?? 0)},
 		finalityDepth: options.finalityDepth ?? (options.retention === undefined ? 0 : undefined),
 	});
 	const aware = await openSnapshotAware(memory);
@@ -121,8 +128,9 @@ export async function createMemoryStateStore(
 	let firstApplied: number | undefined;
 	/** Moves on every revert, so a save cut before one can tell it is no longer true. */
 	let revertEpoch = 0;
+	/** The save in flight (automatic or asked for): saves run one after another, never two at once. */
 	let saving: Promise<void> | undefined;
-	let restored = false;
+	let restoring: Promise<void> | undefined;
 
 	/**
 	 * The newest recorded block a snapshot may be cut at: `finality` behind the
@@ -165,6 +173,12 @@ export async function createMemoryStateStore(
 		// the chain abandoned, the next save will cut the canonical one
 		if (epoch !== revertEpoch) return;
 		await set(SNAPSHOT_KEY, {takenAt: block, document: bytes}, keyval);
+		if (epoch !== revertEpoch) {
+			// ...and one that landed WHILE it was written: take the write back, so a load
+			// re-folds the stream rather than installing an abandoned branch
+			await del(SNAPSHOT_KEY, keyval);
+			return;
+		}
 		savedAt = cut;
 		countFrom = cut;
 	}
@@ -174,25 +188,39 @@ export async function createMemoryStateStore(
 		const cut = cutPoint();
 		if (cut === undefined) return;
 		if (cut - (countFrom ?? firstApplied! - 1) < everyBlocks) return;
-		saving = save()
+		// behind the fold: its failure is logged (by `queueSave`), never thrown at a block
+		queueSave().catch(() => undefined);
+	}
+
+	/** Run a save after any in flight; the answer rejects if THIS save failed. */
+	function queueSave(): Promise<void> {
+		const attempt = (saving ?? Promise.resolve()).then(save);
+		const settled: Promise<void> = attempt
 			.catch((error) => namedLogger.error(`the in-memory state's snapshot could not be saved`, error))
-			.finally(() => (saving = undefined));
+			.finally(() => {
+				if (saving === settled) saving = undefined;
+			});
+		saving = settled;
+		return attempt;
 	}
 
 	async function restore(): Promise<void> {
-		if (restored || !keyval) return;
-		restored = true;
-		const saved = (await get(SNAPSHOT_KEY, keyval)) as {takenAt: BlockPointer; document: Uint8Array} | undefined;
-		if (!saved) return;
+		if (!keyval) return;
 		try {
+			const saved = (await get(SNAPSHOT_KEY, keyval)) as {takenAt: BlockPointer; document: Uint8Array} | undefined;
+			if (!saved) return;
 			await aware.bootstrap(saved.document, {processor: SNAPSHOT_LABEL});
 			tip = saved.takenAt.number;
 			savedAt = saved.takenAt.number;
 			countFrom = saved.takenAt.number;
 		} catch (error) {
-			// an unreadable snapshot costs a re-fold from the stream, never a wrong state
+			// an unreadable snapshot (or storage that is not there) costs a re-fold from
+			// the stream, never a wrong state
 			namedLogger.warn(`the saved snapshot of the in-memory state could not be installed; re-folding instead`, error);
 			await aware.revertTo(-1);
+			tip = undefined;
+			savedAt = undefined;
+			countFrom = undefined;
 		}
 	}
 
@@ -212,7 +240,10 @@ export async function createMemoryStateStore(
 		},
 		async migrate(): Promise<void> {
 			await aware.migrate();
-			await restore();
+			// ONE restore, however many callers migrate at once: every one of them waits
+			// for it, so none reads a cursor the install has not written yet
+			restoring ??= restore();
+			await restoring;
 		},
 		async applyBlock(block: BlockPointer, mutations?: readonly Mutation[], cursor?: CursorWrite): Promise<void> {
 			await aware.applyBlock(block, mutations, cursor);
@@ -223,17 +254,22 @@ export async function createMemoryStateStore(
 			saveSoon();
 		},
 		async revertTo(keepUpTo: number): Promise<void> {
-			await aware.revertTo(keepUpTo);
+			// BEFORE the revert, so a save cutting while it runs knows its cut is stale
 			revertEpoch++;
+			await aware.revertTo(keepUpTo);
 			for (const number of written.keys()) if (number > keepUpTo) written.delete(number);
-			tip = keepUpTo < 0 ? undefined : Math.min(tip ?? keepUpTo, keepUpTo);
+			tip = await memory.tip();
 			if (firstApplied !== undefined && firstApplied > keepUpTo) firstApplied = undefined;
-			if (savedAt !== undefined && savedAt > keepUpTo) savedAt = undefined;
 			if (countFrom !== undefined && countFrom > keepUpTo) countFrom = undefined;
+			if (savedAt !== undefined && savedAt > keepUpTo) {
+				// the saved snapshot is of a branch this revert took back: a load must not
+				// install it (with no snapshot it re-folds the stream instead)
+				savedAt = undefined;
+				if (keyval) await del(SNAPSHOT_KEY, keyval);
+			}
 		},
-		async saveSnapshot(): Promise<void> {
-			if (saving) await saving;
-			await save();
+		saveSnapshot(): Promise<void> {
+			return queueSave();
 		},
 	};
 	return new Proxy(aware as SnapshotAwareStateStore, {

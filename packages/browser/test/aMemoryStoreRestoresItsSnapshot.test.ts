@@ -113,13 +113,48 @@ describe('a memory store restores its snapshot', () => {
 		throw new Error('no snapshot was ever saved');
 	});
 
-	it('restores nothing without `snapshots`, re-folding the stream', async () => {
-		const names = {snapshots: fresh(), stream: fresh()};
-		const definition = applyingProcessor();
-		const memory = await createMemoryStateStore(definition.entities, {finalityDepth: FINALITY});
+	it('restores nothing without `snapshots`', async () => {
+		const memory = await createMemoryStateStore(applyingProcessor().entities, {finalityDepth: FINALITY});
 		await memory.saveSnapshot();
 		await memory.migrate();
 		expect((memory as unknown as {snapshotOrigin?: number}).snapshotOrigin).toBeUndefined();
-		void names;
+	});
+
+	it('re-folds the stream when the saved snapshot cannot be read, rather than failing or trusting it', async () => {
+		const names = {snapshots: fresh(), stream: fresh()};
+		const definition = applyingProcessor();
+		const first = await aTab(definition, names);
+		await indexToTip(first.indexer as never);
+		await first.memory.saveSnapshot();
+		const expected = await appliedIn(first.indexer.state.$state);
+		first.indexer.dispose();
+		// the bytes on disk are damaged
+		const {createStore, set} = await import('idb-keyval');
+		await set(
+			'latest',
+			{takenAt: {number: 100, hash: '0x64', timestamp: 0}, document: new Uint8Array([1, 2, 3])},
+			createStore(names.snapshots, 'snapshot'),
+		);
+
+		const reloaded = await aTab(definition, names);
+		expect((reloaded.memory as unknown as {snapshotOrigin?: number}).snapshotOrigin).toBeUndefined();
+		await indexToTip(reloaded.indexer as never);
+		expect(reloaded.folded).toEqual([100, 102, 104]);
+		expect(await appliedIn(reloaded.indexer.state.$state)).toEqual(expected);
+		reloaded.indexer.dispose();
+	});
+
+	it('runs saves one after another, the newest landing last', async () => {
+		const names = {snapshots: fresh(), stream: fresh()};
+		const first = await aTab(applyingProcessor(), names);
+		await indexToTip(first.indexer as never);
+		await Promise.all([first.memory.saveSnapshot(), first.memory.saveSnapshot(), first.memory.saveSnapshot()]);
+		first.indexer.dispose();
+		const probe = await createMemoryStateStore(applyingProcessor().entities, {
+			finalityDepth: FINALITY,
+			snapshots: {databaseName: names.snapshots},
+		});
+		await probe.migrate();
+		expect((probe as unknown as {snapshotOrigin?: number}).snapshotOrigin).toBe(100);
 	});
 });

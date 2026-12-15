@@ -300,8 +300,6 @@ function deltaRefusal(entity: NormalizedEntity, at: number, bound: number): Rows
 	);
 }
 
-/** Sort, cut to `limit` (plus the one that says whether it cut), and answer as the seam answers. */
-
 /** The seam's in-memory rules, shared with every scanning accessor (`@etherfold/accessor`'s `scan.ts`). */
 const pageOf = pageOfRows;
 const matches = matchesPlanned;

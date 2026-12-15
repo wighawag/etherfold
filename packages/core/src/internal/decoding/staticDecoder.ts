@@ -12,7 +12,8 @@ import {checksumAddress} from 'viem';
  * order, then the rest), and declines (`undefined`) whenever it could answer
  * anything else, so the caller hands that log to viem and gets viem's answer or
  * viem's error: a topic count or a data length other than the exact one, a `bool`
- * word that is not 0 or 1, a small integer that is not a safe JavaScript number.
+ * word that is not 0 or 1, a small integer that is not a safe JavaScript number,
+ * a topic or data that is not hex.
  * `test/aStaticEventDecodesAsViemDoes.test.ts` holds the two to one answer.
  *
  * Why it exists: decoding is most of a replay (re-folding a stored stream after a
@@ -36,6 +37,8 @@ const UINT = /^uint(\d*)$/;
 const INT = /^int(\d*)$/;
 const BYTES = /^bytes(\d+)$/;
 const TWO_256 = 1n << 256n;
+const HEX = /^0x[0-9a-fA-F]*$/;
+const HEX_WORD = /^0x[0-9a-fA-F]{64}$/;
 const MAX_INT_256 = (1n << 255n) - 1n;
 
 /** How one static word reads, as viem's `decodeAbiParameters` reads it. */
@@ -88,17 +91,18 @@ export function compileStaticDecoder(event: AbiEvent): StaticDecoder | undefined
 	const dataLength = 2 + plain.length * 64;
 	const eventName = event.name;
 	return (topics, data) => {
-		if (topics.length !== topicCount) return undefined;
-		// viem reads no data for an event with no data inputs, and anything but the
-		// exact shape otherwise is viem's to answer (or to refuse)
-		if (plain.length > 0 && data.length !== dataLength) return undefined;
-		if (inputs.length === 0) return {eventName, args: undefined};
 		try {
+			if (topics.length !== topicCount) return undefined;
+			// viem refuses a non-hex topic or data where it reads it, and some readers
+			// here (an address, `bytesN`) would slice one without noticing
+			for (let i = 1; i < topics.length; i++) if (!HEX_WORD.test(topics[i])) return undefined;
+			// viem reads no data for an event with no data inputs, and anything but the
+			// exact shape otherwise is viem's to answer (or to refuse)
+			if (plain.length > 0 && (data.length !== dataLength || !HEX.test(data))) return undefined;
+			if (inputs.length === 0) return {eventName, args: undefined};
 			const args: Record<string, unknown> = {};
 			for (let i = 0; i < indexed.length; i++) {
-				const topic = topics[i + 1];
-				if (topic.length !== 66) return undefined;
-				const value = indexed[i].read(topic.slice(2));
+				const value = indexed[i].read(topics[i + 1].slice(2));
 				if (value === DECLINE) return undefined;
 				args[indexed[i].name] = value;
 			}
@@ -109,7 +113,7 @@ export function compileStaticDecoder(event: AbiEvent): StaticDecoder | undefined
 			}
 			return {eventName, args};
 		} catch {
-			// not hex: viem's to refuse, in its own words
+			// anything unexpected (a missing data field, say): viem's to answer, in its words
 			return undefined;
 		}
 	};

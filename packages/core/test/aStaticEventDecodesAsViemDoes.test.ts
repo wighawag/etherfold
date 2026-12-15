@@ -175,4 +175,45 @@ describe('a static event decodes as viem decodes it', () => {
 		// not hex
 		expect(decode(topics, `0x${'zz'.repeat(64)}`)).toBeUndefined();
 	});
+	it('answers viem’s answer on hex in upper case, an unsized uint and int, and a repeated name', () => {
+		const event: AbiEvent = {
+			type: 'event',
+			name: 'Odd',
+			inputs: [
+				{name: 'who', type: 'address', indexed: true},
+				{name: 'n', type: 'uint'},
+				{name: 'z', type: 'int'},
+				{name: 'n', type: 'bytes4'},
+			],
+		};
+		const decode = compileStaticDecoder(event)!;
+		const plain = event.inputs.filter((input) => !input.indexed);
+		const topics = [
+			toEventSelector(event),
+			`0x${'00'.repeat(12)}ABCDEF0123456789ABCDEF0123456789ABCDEF01`,
+		] as `0x${string}`[];
+		const data = encodeAbiParameters(plain, [12345678901234567890n, -5n, '0xDEADBEEF'] as never)
+			.toUpperCase()
+			.replace('0X', '0x') as `0x${string}`;
+		const viem = decodeEventLog({abi: [event], topics: topics as never, data});
+		expect(canonical(decode(topics, data))).toBe(canonical(viem));
+	});
+
+	it('declines a topic or data that is not hex, which viem refuses, whatever the type', () => {
+		const event: AbiEvent = {
+			type: 'event',
+			name: 'Tagged',
+			inputs: [
+				{name: 'who', type: 'address', indexed: true},
+				{name: 'tag', type: 'bytes32'},
+			],
+		};
+		const decode = compileStaticDecoder(event)!;
+		const {topics, data} = logOf(event, ['0x00000000000000000000000000000000000000aa', hexBytes(32)]);
+		expect(decode(topics, data)).toBeDefined();
+		expect(decode([topics[0], `0x${'zz'.repeat(32)}`], data)).toBeUndefined();
+		expect(decode(topics, `0x${'zz'.repeat(32)}`)).toBeUndefined();
+		// and a log with no data field at all, which viem refuses in its own words
+		expect(decode(topics, undefined as never)).toBeUndefined();
+	});
 });
