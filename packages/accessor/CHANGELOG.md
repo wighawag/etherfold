@@ -1,5 +1,12 @@
 # @etherfold/accessor
 
+## 0.1.4
+
+### Patch Changes
+
+- Updated dependencies [454054d]
+  - @etherfold/state-store@0.7.0
+
 ## 0.1.3
 
 ### Patch Changes

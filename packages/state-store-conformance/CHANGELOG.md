@@ -1,5 +1,12 @@
 # @etherfold/state-store-conformance
 
+## 0.4.4
+
+### Patch Changes
+
+- Updated dependencies [454054d]
+  - @etherfold/state-store@0.7.0
+
 ## 0.4.3
 
 ### Patch Changes

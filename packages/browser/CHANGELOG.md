@@ -1,5 +1,14 @@
 # ethereum-indexer-browser
 
+## 0.14.2
+
+### Patch Changes
+
+- Updated dependencies [454054d]
+- Updated dependencies [454054d]
+  - @etherfold/state-store@0.7.0
+  - @etherfold/state-store-indexeddb@0.5.0
+
 ## 0.14.1
 
 ### Patch Changes
