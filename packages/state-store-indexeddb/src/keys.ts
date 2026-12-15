@@ -83,9 +83,9 @@ import {
  *
  * Nothing climbs a ladder between them. `upgrade` (in `store.ts`) DISCARDS a
  * database written below `KEY_LAYOUT_SINCE` and rebuilds it empty, rather than
- * re-keying it row by row: nobody holds a database worth keeping (nothing is
- * published), and a state that is discarded is refolded from the stream, while
- * one read under the wrong layout would answer in the wrong order silently.
+ * migrating it row by row: the state is DERIVED, so a discarded one is refolded
+ * (from the stream cache where the app keeps one, from the chain otherwise),
+ * while one read under the wrong layout would answer wrongly and silently.
  * Adding a store stays CONVERGENT (every creation is `contains`-guarded), so a
  * bump for a new store needs no per-step branch either.
  */

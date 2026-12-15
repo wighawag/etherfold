@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import {afterEach, describe, expect, it} from 'vitest';
-import {openForWriting, type EntityDeclaration, type Mutation} from '@etherfold/state-store';
+import {openForWriting, StoreWriterChangedError, type EntityDeclaration, type Mutation} from '@etherfold/state-store';
 import {IndexedDBStateStore} from '../src/index.js';
 import {freshDatabaseName} from './utils/database.js';
 
@@ -168,7 +168,7 @@ describe('several blocks, one transaction', () => {
 	it('refuses all of them, the store untouched, when one is refused', async () => {
 		const store = await writable();
 		await store.applyBlock({number: 15, hash: '0xf', timestamp: 15}, [upsert('x', 1)]);
-		// blocks 20.. are above the tip, 14 is not: nothing of the call is written
+		// blocks 16 and 17 are above the tip, 14 is not: nothing of the call is written
 		await expect(store.applyBlocksAtomically!(blocks(14, 3), {key: 'sync', value: 'no'})).rejects.toThrow();
 		expect(await store.getCurrent('row', {id: 'a'})).toBeUndefined();
 		expect(await store.readCursor('sync')).toBeUndefined();
@@ -180,9 +180,20 @@ describe('several blocks, one transaction', () => {
 		// two blocks of one call claiming one hash
 		const twice = blocks(16, 2);
 		twice[1].block.hash = twice[0].block.hash;
-		await expect(store.applyBlocksAtomically!(twice)).rejects.toThrow(/already recorded/);
+		await expect(store.applyBlocksAtomically!(twice)).rejects.toThrow(/claimed by two blocks of one call/);
 		// out of order, refused before any I/O
 		await expect(store.applyBlocksAtomically!([...blocks(17, 1), ...blocks(16, 1)])).rejects.toThrow(/ASCEND/);
 		expect(await store.getCurrent('row', {id: 'a16'})).toBeUndefined();
+	});
+	it('is refused WHOLE to a writer that lost the store', async () => {
+		const databaseName = freshDatabaseName();
+		const first = await openForWriting(new IndexedDBStateStore([ROW], {databaseName}));
+		await first.applyBlock({number: 1, hash: '0x1', timestamp: 1}, [upsert('a', 1)]);
+		// a second writer claims, and writes
+		const second = await openForWriting(new IndexedDBStateStore([ROW], {databaseName}));
+		await second.applyBlock({number: 2, hash: '0x2', timestamp: 2}, [upsert('a', 2)]);
+		await expect(first.applyBlocksAtomically!(blocks(3, 3))).rejects.toBeInstanceOf(StoreWriterChangedError);
+		expect(await second.getCurrent('row', {id: 'a'})).toMatchObject({value: 2});
+		expect(await second.getCurrent('row', {id: 'a3'})).toBeUndefined();
 	});
 });

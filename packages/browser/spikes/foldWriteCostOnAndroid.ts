@@ -83,13 +83,14 @@ try {
 			userAgent: run.env.userAgent,
 			indexedDB: 'on disk (Chrome profile on the phone)',
 			cycles,
-			blocksPerTransaction: batchPerCycle ? 14 : 1,
+			// a memory store has no transaction: the field says nothing there
+			blocksPerTransaction: offline && offline !== 'indexeddb' ? null : batchPerCycle || foldPerCycle ? 14 : 1,
 			workload: 'spike 8 board, heavy: 14 blocks a cycle, 56 fleets sent and 56 landed',
 			medianMsPerCycle: +median(perCycle).toFixed(1),
 			firstTen: +median(perCycle.slice(0, 10)).toFixed(1),
 			lastTen: +median(perCycle.slice(-10)).toFixed(1),
 			...(offline
-				? {store: offline, perCycle: foldPerCycle, reloadMs: run.results.reloadMs, reload: run.results.reload}
+				? {store: offline, foldedPerCycle: foldPerCycle, reloadMs: run.results.reloadMs, reload: run.results.reload}
 				: {
 						medianRequestsPerCycle: median((run.results.requestsPerCycle as number[]).slice(1)),
 						medianRoundTripsPerCycle: median((run.results.roundTripsPerCycle as number[]).slice(1)),

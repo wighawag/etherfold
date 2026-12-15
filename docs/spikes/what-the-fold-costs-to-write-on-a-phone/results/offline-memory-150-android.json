@@ -6,7 +6,7 @@
   "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
   "indexedDB": "on disk (Chrome profile on the phone)",
   "cycles": 150,
-  "blocksPerTransaction": 1,
+  "blocksPerTransaction": null,
   "workload": "spike 8 board, heavy: 14 blocks a cycle, 56 fleets sent and 56 landed",
   "medianMsPerCycle": 83.8,
   "firstTen": 37,
@@ -171,5 +171,6 @@
     71.7,
     57.5,
     91.6
-  ]
+  ],
+  "foldedPerCycle": false
 }

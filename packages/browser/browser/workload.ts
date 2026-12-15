@@ -9,7 +9,7 @@ import type {
 } from '@etherfold/core';
 import {EntityEventProcessor, type EntityProcessor, type EntityStateView} from '@etherfold/processor-entities';
 import {openForWriting, type StateStore, type WritableStateStore} from '@etherfold/state-store';
-import {VERSIONS} from '@etherfold/state-store-indexeddb';
+import {CURRENT, VERSIONS} from '@etherfold/state-store-indexeddb';
 import {createBrowserStateStore, type BrowserStateStoreConfig, createIndexerState} from '../src/index.js';
 
 /**
@@ -582,11 +582,17 @@ export async function versionCount(databaseName: string): Promise<number> {
 		open.onerror = () => reject(open.error);
 	});
 	try {
-		return await new Promise<number>((resolve, reject) => {
-			const counted = database.transaction(VERSIONS, 'readonly').objectStore(VERSIONS).count();
-			counted.onsuccess = () => resolve(counted.result);
-			counted.onerror = () => reject(counted.error);
-		});
+		// the CLOSED versions and the LIVE ones: the store keeps a live version only in
+		// `current` (`@etherfold/state-store-indexeddb`'s `keys.ts`), so both are counted
+		const tx = database.transaction([VERSIONS, CURRENT], 'readonly');
+		const count = (store: string) =>
+			new Promise<number>((resolve, reject) => {
+				const counted = tx.objectStore(store).count();
+				counted.onsuccess = () => resolve(counted.result);
+				counted.onerror = () => reject(counted.error);
+			});
+		const [closed, live] = await Promise.all([count(VERSIONS), count(CURRENT)]);
+		return closed + live;
 	} finally {
 		database.close();
 	}

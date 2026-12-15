@@ -6,7 +6,7 @@
   "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
   "indexedDB": "on disk (Chrome profile on the phone)",
   "cycles": 150,
-  "blocksPerTransaction": 1,
+  "blocksPerTransaction": 14,
   "workload": "spike 8 board, heavy: 14 blocks a cycle, 56 fleets sent and 56 landed",
   "medianMsPerCycle": 103.1,
   "firstTen": 90.5,
@@ -164,5 +164,6 @@
     103.1
   ],
   "reloadMs": 4.1,
-  "ranAt": "2026-12-15T15:30:00.472Z"
+  "ranAt": "2026-12-15T15:30:00.472Z",
+  "foldedPerCycle": true
 }

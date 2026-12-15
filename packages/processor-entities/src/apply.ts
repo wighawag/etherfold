@@ -91,8 +91,8 @@ export async function runHandlers<ABI extends Abi, ProcessorConfig>(
  *    in the same stream are all at or above `fork + 1`, so the replacements
  *    cannot collide with the branch they replace.
  *
- * One block is exactly one `applyBlock`, which is one atomic unit, which is why
- * a handler never has to reason about more than the block it is in.
+ * One block is one `applyBlock`, one atomic unit (or part of one: rule 8), which
+ * is why a handler never has to reason about more than the block it is in.
  *
  * 4. **The cursor rides WITH the block**, when one is given. `cursor` is the
  *    `LastSync` this stream ends at, and each block is applied together with the
@@ -223,7 +223,12 @@ function reportApplied(report: FoldReporter | undefined, pointer: BlockPointer, 
  * every earlier block of the batch over the store, and each block's handlers in a
  * staging area of their own over it, exactly the read-your-writes a block already
  * had within itself. Each block's mutations stay its own, so the store records
- * the same versions, block by block, as applying them one at a time. The cursor
+ * the same versions, block by block, as applying them one at a time. One thing a
+ * handler can tell apart: a row an EARLIER block of the batch wrote comes back as
+ * a staged row (its declared columns, no `_lower` / `_upper`), as a row written
+ * earlier in the same block always has; and a staged value is the object that
+ * block's mutation holds, so a handler must not change a value it read in place
+ * (a `blob` it got is the next block's to copy, not to edit). The cursor
  * rides the batch's last block, so the store and the cursor agree at every
  * boundary a crash can leave; a refusal, or a handler that throws, leaves the
  * whole batch unapplied and unreported. Blocks are reported after their batch

@@ -85,13 +85,23 @@ describe('a range of blocks is one atomic unit', () => {
 		const events = stream(12);
 		const oneByOne = await openForWriting(new MemoryStateStore(processor.entities));
 		await folded(oneByOne, events);
-		const store = await openForWriting(
+		const indexeddb = await openForWriting(
 			new IndexedDBStateStore(processor.entities, {databaseName: `atomic-range-${Math.random()}`}),
 		);
+		// through the batched verb, not one `applyBlock` per block
+		const batches: number[] = [];
+		const store = Object.assign(Object.create(indexeddb) as WritableStateStore, {
+			applyBlock: () => Promise.reject(new Error('a range must not be applied one block at a time here')),
+			applyBlocksAtomically: (updates: readonly BlockUpdate[], cursor?: CursorWrite) => {
+				batches.push(updates.length);
+				return indexeddb.applyBlocksAtomically!(updates, cursor);
+			},
+		});
 		await folded(store, events);
+		expect(batches).toEqual([12]);
 		const strip = (value: Record<string, unknown>) =>
 			JSON.parse(JSON.stringify(value, (key, v) => (key === '_lower' || key === '_upper' ? undefined : v)));
-		expect(strip(await rows(store))).toEqual(strip(await rows(oneByOne)));
+		expect(strip(await rows(indexeddb))).toEqual(strip(await rows(oneByOne)));
 	});
 
 	it('splits a long range, each batch carrying the cursor through its last block', async () => {
@@ -124,5 +134,15 @@ describe('a range of blocks is one atomic unit', () => {
 		await folded(store, stream(1));
 		expect(calls).toEqual([]);
 		expect(await store.getCurrent('counter', {name: 'transfers'})).toMatchObject({value: 2});
+	});
+	it('closes a batch once it holds 5,000 mutations', async () => {
+		// 30 transfers of distinct tokens a block: 30 token rows and the counter, 31
+		// mutations a block, so the batch closes after the block that passes 5,000
+		const busy = Array.from({length: 400}, (_, n) =>
+			Array.from({length: 30}, (_, k) => t(100 + n, `0x${k}`, BigInt(n * 30 + k))),
+		).flat();
+		const {store, calls} = batchingMemoryStore(await openForWriting(new MemoryStateStore(processor.entities)));
+		await folded(store, busy);
+		expect(calls.map((call) => call.blocks.length)).toEqual([162, 162, 76]);
 	});
 });

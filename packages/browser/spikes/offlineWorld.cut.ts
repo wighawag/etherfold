@@ -18,7 +18,8 @@ import {PatchStateStore} from '@etherfold/state-store-patch';
  * fold's state need not be durable: the raw logs the indexer fetched are already
  * kept in the STREAM cache (`keepStreamOnIndexedDB`, one append per fetch), and a
  * reload re-folds that stream rather than the chain. So the state can live in
- * memory (`@etherfold/state-store-patch`), and the price moves from every block
+ * memory (`MemoryStateStore`; `@etherfold/state-store-patch` is measured beside it
+ * as `patch`), and the price moves from every block
  * to every reload. This measures both sides on the real path: spike 8's game as
  * real ABI-encoded logs, decoded as the indexer decodes them (`createLogDecoder`),
  * folded by spike 8's processor through `applyEventStream`, one block per call as
@@ -304,6 +305,8 @@ const cut: CodeUnderTest = {
 				perCycle.push(performance.now() - started);
 			}
 			const expected = await store.getCurrent('cycle', {id: 'singleton'});
+			// a game whose logs did not decode would fold nothing and reload to nothing
+			if (!expected) throw new Error('the game folded no cycle: its logs did not decode');
 
 			// THE RELOAD
 			const reloadStarted = performance.now();

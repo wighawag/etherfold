@@ -17,6 +17,7 @@ import {
 	retentionEnforcementOf,
 	retentionFloor,
 	StoreWriterChangedError,
+	StoreWriteRefusedError,
 	writerToken,
 	type BlockPointer,
 	type EntityDeclaration,
@@ -156,9 +157,10 @@ export type IndexedDBStateStoreOptions = RetentionOptions & {
 /**
  * Entity state as versioned rows in IndexedDB: the browser backend.
  *
- * Every version of every entity is a record carrying `lower` (valid from,
- * inclusive) and `upper` (valid until, exclusive; `null` means live), exactly as
- * `@etherfold/state-store-sqlite` keeps them as columns, so "the state at block
+ * Every version of every entity carries `lower` (valid from, inclusive) and
+ * `upper` (valid until, exclusive): the live one as a row of `current` with its
+ * `lower`, a closed one as a record of `versions` with both (`keys.ts`), the same
+ * ranges `@etherfold/state-store-sqlite` keeps as columns, so "the state at block
  * N" is a key range rather than a replay and a reorg is two range scans rather
  * than an undo log. The declaration is `{name, id, fields}` and the store owns
  * everything else.
@@ -423,7 +425,11 @@ export class IndexedDBStateStore implements StateStoreBackend {
 		const hashes = new Map<string, number>();
 		for (const {block, hash} of plannedBlocks) {
 			const other = hashes.get(hash);
-			if (other !== undefined) throw blockHashAlreadyRecorded(hash, other);
+			if (other !== undefined) {
+				throw new StoreWriteRefusedError(
+					`block hash ${hash} is claimed by two blocks of one call, ${other} and ${block.number}: a hash names one block.`,
+				);
+			}
 			hashes.set(hash, block.number);
 		}
 
@@ -840,8 +846,8 @@ export class IndexedDBStateStore implements StateStoreBackend {
 	 *
 	 * The predicate is the seam's (`retentionFloor`) and the access path is this
 	 * backend's: the `upper` index holds exactly the CLOSED versions, ordered by
-	 * the block that closed them, because a live version's `upper` is `null` and
-	 * `null` is not a valid IndexedDB key. So the LIVE version of an entity --
+	 * the block that closed them, because a live version is not in `versions` at
+	 * all (it is kept in `current`). So the LIVE version of an entity --
 	 * the current state, however old, which is the row a prune written as "drop
 	 * what is older than the floor" destroys -- cannot be reached from here at
 	 * all, and the pass is a range scan rather than the full scan the spike's
@@ -1092,14 +1098,20 @@ export class IndexedDBStateStore implements StateStoreBackend {
 /**
  * Bring the database to the declared shape, whatever version it was at.
  *
- * A database written with a key layout this code cannot read (below
- * `KEY_LAYOUT_SINCE`: id columns as string keys, so UTF-16 key order) is
- * DISCARDED first: every object store is deleted, so the state, its history,
- * the block records, the cursors and the writer claim all go, and the database
- * comes back EMPTY in the current layout for the state to be refolded. It is
- * never re-keyed row by row and never read in the old order. That is a choice
- * for a package nobody has a database of yet (`keys.ts`, `SCHEMA_VERSION`),
- * and it is the whole of the upgrade path between the two layouts.
+ * A database written with a layout this code cannot read (below
+ * `KEY_LAYOUT_SINCE`: id columns as string keys, or the live version duplicated
+ * into `versions`) is DISCARDED first: every object store is deleted, so the
+ * state, its history, the block records, the cursors and the writer claim all
+ * go, and the database comes back EMPTY in the current layout for the state to
+ * be refolded. It is never migrated row by row and never read in the old shape.
+ * That is a choice for a state that is DERIVED: a discarded one is refolded,
+ * from the stream cache where the app keeps one (a separate database, untouched
+ * here) and from the chain otherwise (`keys.ts`, `SCHEMA_VERSION`). It is the
+ * whole of the upgrade path between layouts.
+ *
+ * A tab still open on an OLDER version of this package holds its connection
+ * through the upgrade, so the new version's open is BLOCKED until that tab
+ * closes or reloads (`openDatabase` refuses naming the cause).
  *
  * Then it CONVERGES rather than stepping: every creation is `contains`-guarded,
  * so this one function handles any `oldVersion` and a new object store needs no
