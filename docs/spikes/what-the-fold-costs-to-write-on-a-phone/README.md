@@ -62,4 +62,17 @@ Two changes, measured on this desktop (persistent Chromium profile; `offlineWorl
 - **The decoder.** An event whose inputs are all named fixed-size words (`address`, `bool`, `uintN`, `intN`, `bytesN`) is decoded by slicing its topics and data (`packages/core/src/internal/decoding/staticDecoder.ts`), with exactly viem's answer, and viem is left for everything else; viem re-hashed the event's signature for every log. Decoding drops five to six times, which also halves the fold's cost per cycle in memory, since every fetch decodes too.
 - **Snapshots** (`createBrowserStateStore(..., {backend: 'memory', snapshots})`): the state saved to IndexedDB every `everyBlocks` blocks, behind the fold. A reload installs it (`restoreMs`: 18 ms at 1x, 107 at 6x) and re-folds only the blocks after it. The table's runs save at the last block (`saveSnapshot()`, a save point), so nothing is re-folded; between saves, a reload re-folds up to `everyBlocks` blocks, at the per-block cost of the row above. A save of the whole 150-cycle state (about 10,650 rows) costs 35 ms at 1x and 191 at 6x, off the fold's critical path. What remains of the reload is reading the stored stream (62 ms at 1x, 176 at 6x), which the stream cache reads whole.
 
+
+**On the Pixel 8a** (same game, same Chrome; the "before" rows are the viem-decode runs above):
+
+| `results/` | fold | snapshots | per cycle | reload | of which decoding |
+| --- | --- | --- | --: | --: | --: |
+| `offline-memory-per-cycle-150-android` (before) | per cycle | none | 15.5 | 2,247 | 2,009 |
+| `offline-memory-fastdecode-per-cycle-150-android` | per cycle | none | 10.8 | 453 | 144 |
+| `offline-snapshots-per-cycle-150-android` | per cycle | at the last block | 5.8 | 126 | 0 |
+| `offline-memory-150-android` (before) | per block | none | 83.8 | 2,973 | 2,530 |
+| `offline-memory-fastdecode-150-android` | per block | none | 53.5 | 520 | 160 |
+
+On the phone decoding drops fourteen to sixteen times, more than on the desktop, so a 150-cycle heavy game reloads in about half a second with no snapshot, and in 126 ms from one (installing it: 52 ms; reading the stored stream: 74). Writing that snapshot costs 70 ms, behind the fold. The per-cycle figures vary from run to run on the phone (the snapshot run's 5.8 ms against 10.8 without is noise, not a gain).
+
 - What it gives up: a memory store is one tab's. A reader in another tab cannot open it (an app with the tab election's readers reading the store directly would see nothing), and the state is rebuilt on every load. For a chain that lives in one tab, both are already true of the chain.
