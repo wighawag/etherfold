@@ -230,4 +230,110 @@ describe('the in-page hook, while its first load fails', () => {
 			indexer.dispose();
 		}
 	});
+
+	/** A hook whose first `eth_chainId` is held until the test lets it fail. */
+	async function heldAtTheFirstRequest() {
+		let fail!: () => void;
+		const held = new Promise<void>((resolve) => (fail = resolve));
+		const chain = fakeChain();
+		let asked = 0;
+		const indexer = createIndexerState<TestABI, EntityStateView>(generationOf(freshName()) as never);
+		await indexer.init({
+			provider: {
+				async request(args: {method: string}): Promise<unknown> {
+					if (args.method === 'eth_chainId' && ++asked === 1) {
+						await held;
+						throw rateLimit();
+					}
+					return chain.provider.request(args as never);
+				},
+			} as never,
+			source: SOURCE,
+			config: {stream: {finality: FINALITY}},
+		});
+		const starting = indexer.startAutoIndexing(0.02);
+		await until(() => asked === 1);
+		return {indexer, starting, fail, asked: () => asked};
+	}
+
+	it.each(['stopped', 'demoted', 'disposed'])(
+		'is not started again by a load that fails once it was %s',
+		async (how) => {
+			const {indexer, starting, fail, asked} = await heldAtTheFirstRequest();
+			const outcome = starting.catch(() => 'threw');
+			if (how === 'stopped') indexer.stopAutoIndexing();
+			if (how === 'demoted') indexer.demoteToReader('lease-lost');
+			if (how === 'disposed') indexer.dispose();
+			fail();
+			// a disposed hook has nothing to load, which is thrown as it always was
+			expect(await outcome).toBe(how === 'disposed' ? 'threw' : false);
+			await new Promise((resolve) => setTimeout(resolve, 150));
+			expect(asked()).toBe(1);
+			expect(indexer.syncing.$state.autoIndexing).toBe(false);
+			indexer.dispose();
+		},
+	);
+
+	it('names a load refused for good on a later attempt as the load, not as a store that refused a write', async () => {
+		const chain = chainFailing(
+			'eth_getBlockByNumber',
+			() => true,
+			() => new Error('unused'),
+		);
+		let first = true;
+		const provider = {
+			async request(args: {method: string}): Promise<unknown> {
+				if (args.method === 'eth_getBlockByNumber') {
+					if (first) {
+						first = false;
+						throw rateLimit();
+					}
+					throw new Error('Archive requests require a personal token.');
+				}
+				return (chain.provider as {request(args: unknown): Promise<unknown>}).request(args);
+			},
+		} as never;
+		const indexer = createIndexerState<TestABI, EntityStateView>(generationOf(freshName()) as never);
+		await indexer.init({
+			provider,
+			source: {...SOURCE, genesisHash: `0x${'11'.repeat(32)}`} as never,
+			config: {stream: {finality: FINALITY}},
+		});
+		try {
+			await indexer.startAutoIndexing(0.02);
+			await until(() => indexer.syncing.$state.autoIndexing === false);
+			expect(indexer.syncing.$state.error?.id).toBe('FAILED_TO_LOAD');
+			expect(indexer.syncing.$state.error?.message).toContain('Archive requests');
+		} finally {
+			indexer.dispose();
+		}
+	});
+
+	it('ends an `indexToLatest` that meets a refusal, or a dispose, while it retries', async () => {
+		const refusal = Object.assign(new Error('never'), {name: 'RefusedError', retryable: false});
+		for (const end of ['refused', 'disposed']) {
+			let asked = 0;
+			const chain = fakeChain();
+			const indexer = createIndexerState<TestABI, EntityStateView>(generationOf(freshName()) as never);
+			await indexer.init({
+				provider: {
+					async request(args: {method: string}): Promise<unknown> {
+						if (args.method === 'eth_chainId') {
+							asked++;
+							throw asked > 1 && end === 'refused' ? refusal : rateLimit();
+						}
+						return chain.provider.request(args as never);
+					},
+				} as never,
+				source: SOURCE,
+				config: {stream: {finality: FINALITY}},
+			});
+			const run = indexer.indexToLatest().catch((error: Error) => error.name);
+			await until(() => asked === 1);
+			if (end === 'disposed') indexer.dispose();
+			expect(await run).toBe(end === 'refused' ? 'RefusedError' : undefined);
+			expect(asked).toBe(end === 'refused' ? 2 : 1);
+			indexer.dispose();
+		}
+	});
 });

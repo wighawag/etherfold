@@ -1,6 +1,6 @@
 ---
 '@etherfold/core': patch
-'@etherfold/browser': patch
+'@etherfold/browser': minor
 ---
 
 A failure during an index's first load is asked again. `load()` keeps its answer, and it kept a rejection as well, so every retry was handed the first failure back and the node was asked nothing more: one timeout or one rate limit on the first `eth_chainId` left a worker host in `loading` until the page was reloaded.

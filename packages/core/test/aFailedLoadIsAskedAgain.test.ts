@@ -4,6 +4,17 @@ import {IndexerGeneration, type LoadingState} from '../src/indexer.js';
 import {createAction} from '../src/internal/utils/promises.js';
 import type {EventProcessor, IndexingSource} from '../src/types.js';
 import {identityOf} from './utils/processorIdentity.js';
+import {
+	BRANCH_A,
+	BRANCH_A_TIP,
+	fakeChain,
+	fakeProcessor,
+	FINALITY,
+	idOf,
+	indexToTip,
+	makeIndexer,
+	memoryStream,
+} from './utils/streamCacheWorld.js';
 
 // ---------------------------------------------------------------------------
 // "LOAD ONLY ONCE" IS ABOUT A LOAD THAT LOADED
@@ -105,5 +116,73 @@ describe('createAction().once', () => {
 		expect(await action.once()).toBe(2);
 		expect(await action.once()).toBe(2);
 		expect(runs).toBe(2);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// OVER A STORED STREAM, where a load replays: the case a load made BY an
+// advance used to refuse ("indexing... should not replay"), so a generation
+// that had lost its load could not get one back from its driver.
+// ---------------------------------------------------------------------------
+describe('a load over a stored stream', () => {
+	/** A stream already written to the tip, a node that fails `eth_chainId` on demand, and a fresh fold over both. */
+	async function aStoredStream() {
+		const chain = fakeChain([...BRANCH_A], BRANCH_A_TIP);
+		const stream = memoryStream();
+		const first = makeIndexer(chain, fakeProcessor().processor, stream.keeper);
+		await first.load();
+		await indexToTip(first);
+		const written = stream.events.map(idOf);
+		expect(written).toEqual(BRANCH_A.map(idOf));
+
+		let failing = false;
+		const provider = {
+			async request(args: {method: string}): Promise<unknown> {
+				if (failing && args.method === 'eth_chainId') throw new Error('rate limited');
+				return chain.provider.request(args);
+			},
+		} as never;
+		const subject = fakeProcessor();
+		const indexer = makeIndexer({...chain, provider} as never, subject.processor, stream.keeper);
+		return {indexer, subject, stream, written, provider, chain, fail: (now: boolean) => void (failing = now)};
+	}
+
+	it('is made by the next advance, folding and storing each event once', async () => {
+		const {indexer, subject, stream, written, fail} = await aStoredStream();
+		fail(true);
+		await expect(indexer.load()).rejects.toThrow('rate limited');
+		await expect(indexer.indexMore()).rejects.toThrow('rate limited');
+		fail(false);
+		await indexToTip(indexer);
+
+		expect(subject.batches.flat().map(idOf)).toEqual(written);
+		expect(stream.events.map(idOf)).toEqual(written);
+		expect(stream.clears).toBe(0);
+	});
+
+	it('is had back after an `updateIndexer` whose load failed, which leaves the generation able to advance', async () => {
+		const {indexer, subject, stream, written, chain, fail} = await aStoredStream();
+		await indexer.load();
+		await indexToTip(indexer);
+		fail(true);
+		// another finality is another config: the state is discarded, so this reconfigure loads
+		await expect(indexer.updateIndexer({streamConfig: {finality: FINALITY + 1}})).rejects.toThrow('rate limited');
+		// the reconfigure built the real log fetcher, over a node this world does not model
+		(indexer as never as {logEventFetcher: unknown}).logEventFetcher = chain.fetcher;
+		fail(false);
+		await indexToTip(indexer);
+
+		expect(subject.state).toEqual(written);
+		expect(stream.events.map(idOf)).toEqual(written);
+	});
+
+	it('is not lost to an `updateIndexer` refused before it changed anything', async () => {
+		const {indexer, provider, fail} = await aStoredStream();
+		await indexer.load();
+		await indexToTip(indexer);
+		fail(true);
+		await expect(indexer.updateIndexer({provider})).rejects.toThrow('rate limited');
+		fail(false);
+		expect((await indexer.indexMore()).lastToBlock).toBe(BRANCH_A_TIP);
 	});
 });
