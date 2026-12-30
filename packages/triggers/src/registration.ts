@@ -47,10 +47,21 @@ export type RegistrationVerifier = {
 	/**
 	 * The origin of the ONE app whose pages call the API from a browser
 	 * (`https://game.example`), when the verifier serves one app: the
-	 * registration API answers CORS for this origin and no other. Absent, it
-	 * answers no CORS at all, and only a same-origin page or a server can call it.
+	 * registration API answers CORS for this origin and those of `pageOrigins`, and
+	 * no other. With neither, it answers no CORS at all, and only a same-origin page
+	 * or a server can call it.
 	 */
 	appOrigin?: string;
+	/**
+	 * FURTHER origins that same app's own pages are served from, each answered
+	 * CORS beside `appOrigin`: a packaged app's page on its fixed loopback port
+	 * (`http://127.0.0.1:43117`). Each is named exactly as a browser sends it in
+	 * `Origin` (no wildcard, no trailing slash, no default port), and anything
+	 * else is refused when the API is built. They say from which pages a browser
+	 * may send a signed request and read its answer, and nothing about the proof,
+	 * which `verify` checks as before.
+	 */
+	pageOrigins?: readonly string[];
 	verify(request: RegistrationRequest): Promise<AcceptedProof | RefusedProof>;
 };
 
@@ -70,24 +81,55 @@ function originOf(appOrigin: string): string {
 	return origin;
 }
 
+/** The further origins, each refused unless it is spelled exactly as a browser sends it: one that is not would never match. */
+function pageOriginsOf(pageOrigins: readonly string[]): readonly string[] {
+	if (!Array.isArray(pageOrigins)) {
+		throw new Error(`createRegistrationAPI: the verifier's pageOrigins is not a list of origins`);
+	}
+	for (const entry of pageOrigins as readonly unknown[]) {
+		let origin: string | undefined;
+		try {
+			const url = typeof entry === 'string' ? new URL(entry) : undefined;
+			// a page's origin is http(s): `ws://` and `ftp://` have one too, which no page has
+			origin = url && /^https?:$/.test(url.protocol) ? url.origin : undefined;
+		} catch {
+			origin = undefined;
+		}
+		// `http://*.game.example` parses, and no browser ever sends it: a wildcard is not a name
+		if (origin === undefined || origin === 'null' || origin !== entry || origin.includes('*')) {
+			throw new Error(
+				`createRegistrationAPI: the verifier's pageOrigins has "${String(entry)}", which is not an origin as a browser sends it` +
+					(origin === undefined || origin === 'null' || origin.includes('*')
+						? ', like "http://127.0.0.1:43117"'
+						: `: write "${origin}"`),
+			);
+		}
+	}
+	return pageOrigins;
+}
+
 const STATUS_OF = {'unknown-kind': 400, 'invalid-filter': 400, 'quota-exceeded': 429} as const;
 
 export function createRegistrationAPI(options: {registry: TriggerRegistry; verifier: RegistrationVerifier}) {
 	const {registry, verifier} = options;
 	const app = new Hono();
 
-	// CORS for the one app the verifier serves, never `*`: a browser app on its
-	// own origin sends a JSON body and the SIGNATURE header, so every call is
-	// preflighted. Every response carries the allow-origin, refusals included, so
-	// the app can read the reason; another origin gets none and its browser
-	// blocks the call. No credentials: the proof is in the request, not a cookie.
+	// CORS for the one app the verifier serves, at its own origin and the further
+	// ones its pages have (`pageOrigins`), never `*`: a browser app sends a JSON
+	// body and the SIGNATURE header, so every call is preflighted. Every response
+	// carries the allow-origin, refusals included, so the app can read the reason;
+	// another origin gets none and its browser blocks the call. No credentials: the proof is in the request, not a cookie.
 	// The proof checks are untouched, and the path is not rewritten (it is what
 	// the client signed).
-	if (verifier.appOrigin !== undefined) {
+	const allowed = [
+		...(verifier.appOrigin === undefined ? [] : [originOf(verifier.appOrigin)]),
+		...pageOriginsOf(verifier.pageOrigins ?? []),
+	];
+	if (allowed.length > 0) {
 		app.use(
 			'*',
 			cors({
-				origin: originOf(verifier.appOrigin),
+				origin: allowed,
 				allowMethods: ['POST', 'OPTIONS'],
 				allowHeaders: ['content-type', REQUEST_SIGNATURE_HEADER.toLowerCase()],
 				maxAge: CORS_MAX_AGE_SECONDS,

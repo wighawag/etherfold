@@ -65,6 +65,14 @@ export type DelegatedIdentityVerifierOptions = {
 	 * also the one the registration API answers CORS for (`appOrigin`).
 	 */
 	domain: string;
+	/**
+	 * Further origins THIS app's own pages are served from, which the registration
+	 * API answers CORS for beside the domain's: a packaged app's page on its fixed
+	 * loopback port (`['http://127.0.0.1:43117']`), each named exactly. The proof
+	 * does not change: whatever page sends it, it must be for `domain`, and one
+	 * signed for a listed origin is refused.
+	 */
+	pageOrigins?: readonly string[];
 	/** The clock a request's timestamp is checked against; `Date.now` when absent. */
 	clock?: () => number;
 	/** How far a timestamp may be from the clock, either way; delegated-identity's 60 s when absent. */
@@ -130,7 +138,8 @@ export type DelegatedIdentityVerifierOptions = {
  * push-notification-server's `/register`, so one body serves both.
  *
  * Its `appOrigin` is that app's origin (`fromDomainToOrigin(domain)`), so the
- * registration API answers CORS for the app's pages and no other origin's.
+ * registration API answers CORS for the app's pages there, for those at the
+ * `pageOrigins` given, and for no other origin's.
  *
  * Each signed request is accepted ONCE (`once`, which the registration API
  * remembers until the signature expires anyway): a request replayed within the
@@ -178,6 +187,7 @@ export function delegatedIdentityVerifier(options: DelegatedIdentityVerifierOpti
 
 	return {
 		appOrigin: served,
+		...(options.pageOrigins === undefined ? {} : {pageOrigins: options.pageOrigins}),
 		async verify({method, path, rawBody, body, headers}) {
 			const signature = headers.get(REQUEST_SIGNATURE_HEADER);
 			if (!signature) return {ok: false, reason: `no ${REQUEST_SIGNATURE_HEADER} header`};

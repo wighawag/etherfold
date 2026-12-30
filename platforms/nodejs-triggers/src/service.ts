@@ -163,7 +163,7 @@ export async function createNodeService(config: NodeConfig): Promise<NodeService
 		if (!app.service.api) continue;
 		// mounted, never rewritten: the sub-app sees the full path (`/{app}/subscriptions`), which
 		// is the path the client signed, so the verifier checks the prefix too; its CORS answers
-		// its own app's origin on its own routes only
+		// its own app's origins on its own routes only
 		api ??= new Hono();
 		api.route(`/${app.name}`, app.service.api);
 	}

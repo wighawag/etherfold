@@ -33,7 +33,7 @@
 		"@etherfold/processor-sqlite": "workspace:*",
 		"@etherfold/server": "workspace:*",
 		"@libsql/client": "^0.17.3",
-		"@push-notification/cli": "^0.3.0",
+		"@push-notification/cli": "^0.4.6",
 		"@types/node": "^25.9.1",
 		"as-soon": "^0.1.5",
 		"remote-sql-libsql": "^0.0.7",
