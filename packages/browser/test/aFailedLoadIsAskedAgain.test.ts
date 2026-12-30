@@ -328,11 +328,15 @@ describe('the in-page hook, while its first load fails', () => {
 				source: SOURCE,
 				config: {stream: {finality: FINALITY}},
 			});
+			const port = connectToIndexerHost(indexer.mainThreadHost(), {watch: false});
 			const run = indexer.indexToLatest().catch((error: Error) => error.name);
 			await until(() => asked === 1);
+			await until(async () => (await port.progress()).retrying !== undefined);
 			if (end === 'disposed') indexer.dispose();
 			expect(await run).toBe(end === 'refused' ? 'RefusedError' : undefined);
 			expect(asked).toBe(end === 'refused' ? 2 : 1);
+			if (end === 'refused') expect((await port.progress()).retrying).toBeUndefined();
+			port.close();
 			indexer.dispose();
 		}
 	});

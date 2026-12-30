@@ -9,7 +9,6 @@ import {
 	BRANCH_A_TIP,
 	fakeChain,
 	fakeProcessor,
-	FINALITY,
 	idOf,
 	indexToTip,
 	makeIndexer,
@@ -142,9 +141,36 @@ describe('a load over a stored stream', () => {
 				return chain.provider.request(args);
 			},
 		} as never;
+		let gate: {reached: () => void; open: Promise<void>} | undefined;
+		const keeper = {
+			...stream.keeper,
+			fetchFrom: async (...args: Parameters<typeof stream.keeper.fetchFrom>) => {
+				const read = await stream.keeper.fetchFrom(...args);
+				// the FIRST read alone waits
+				const held = gate;
+				gate = undefined;
+				held?.reached();
+				await held?.open;
+				return read;
+			},
+		};
 		const subject = fakeProcessor();
-		const indexer = makeIndexer({...chain, provider} as never, subject.processor, stream.keeper);
-		return {indexer, subject, stream, written, provider, chain, fail: (now: boolean) => void (failing = now)};
+		const indexer = makeIndexer({...chain, provider} as never, subject.processor, keeper);
+		return {
+			indexer,
+			subject,
+			stream,
+			written,
+			fail: (now: boolean) => void (failing = now),
+			/** Hold the next read of the stream: `reached` once it is there, `now()` lets it go on. */
+			hold() {
+				let reached!: () => void;
+				let now!: () => void;
+				const arrived = new Promise<void>((resolve) => (reached = resolve));
+				gate = {reached, open: new Promise<void>((resolve) => (now = resolve))};
+				return {reached: arrived, now: () => now()};
+			},
+		};
 	}
 
 	it('is made by the next advance, folding and storing each event once', async () => {
@@ -160,29 +186,42 @@ describe('a load over a stored stream', () => {
 		expect(stream.clears).toBe(0);
 	});
 
-	it('is had back after an `updateIndexer` whose load failed, which leaves the generation able to advance', async () => {
-		const {indexer, subject, stream, written, chain, fail} = await aStoredStream();
+	it('is had back after an `updateProcessor` whose load failed', async () => {
+		const {indexer, subject, stream, written, fail} = await aStoredStream();
 		await indexer.load();
 		await indexToTip(indexer);
+		const next = fakeProcessor();
 		fail(true);
-		// another finality is another config: the state is discarded, so this reconfigure loads
-		await expect(indexer.updateIndexer({streamConfig: {finality: FINALITY + 1}})).rejects.toThrow('rate limited');
-		// the reconfigure built the real log fetcher, over a node this world does not model
-		(indexer as never as {logEventFetcher: unknown}).logEventFetcher = chain.fetcher;
+		await expect(indexer.updateProcessor(next.processor, {processorIdentity: identityOf('another')})).rejects.toThrow(
+			'rate limited',
+		);
 		fail(false);
 		await indexToTip(indexer);
 
-		expect(subject.state).toEqual(written);
+		expect(next.state).toEqual(written);
 		expect(stream.events.map(idOf)).toEqual(written);
+		expect(subject.batches.flat()).toHaveLength(written.length);
 	});
 
-	it('is not lost to an `updateIndexer` refused before it changed anything', async () => {
-		const {indexer, provider, fail} = await aStoredStream();
-		await indexer.load();
+	it('that a reconfigure replaced while it was reading folds nothing beside its replacement', async () => {
+		const {indexer, subject, stream, written, hold} = await aStoredStream();
+		// the first load is held where it reads the stream, and replaced there
+		const release = hold();
+		const replaced = indexer.load().catch((error: Error) => error.message);
+		await release.reached;
+		const next = fakeProcessor();
+		const updated = indexer.updateProcessor(next.processor, {processorIdentity: identityOf('another')});
+		release.now();
+		expect(await replaced).toBe('CancellablePromiseCancelled');
+		await updated;
 		await indexToTip(indexer);
-		fail(true);
-		await expect(indexer.updateIndexer({provider})).rejects.toThrow('rate limited');
-		fail(false);
+
+		expect(next.state).toEqual(written);
+		expect(next.batches.flat().map(idOf)).toEqual(written);
+		expect(subject.batches).toEqual([]);
+		expect(stream.events.map(idOf)).toEqual(written);
+		// and the generation is not wedged behind a replay that never ends
+		await indexer.updateProcessor(fakeProcessor().processor, {processorIdentity: identityOf('a third')});
 		expect((await indexer.indexMore()).lastToBlock).toBe(BRANCH_A_TIP);
 	});
 });

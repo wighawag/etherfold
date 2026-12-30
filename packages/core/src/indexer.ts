@@ -483,7 +483,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 	>(this.promiseToFeed.bind(this));
 	protected _load = createAction<LastSync<ABI>>(async ({unlessCancelled}) => {
 		try {
-			return await this.promiseToLoad();
+			return await this.promiseToLoad(unlessCancelled);
 		} catch (error) {
 			// NOTHING IS LOADED, so no cursor may say otherwise: an advance asks this very
 			// field whether to load, and would go on from half a load. Not where this load was
@@ -819,8 +819,20 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 	 * loaded), and that advance is waiting for it rather than racing it. Refused
 	 * there, a generation over a stored stream could never load from an advance,
 	 * and every retry of it would meet the same refusal.
+	 *
+	 * What it still refuses is what `replay()` refused there by accident as well: a
+	 * load that was CANCELLED (a reconfigure replaced it) and runs on, which would
+	 * fold beside the one that replaced it, and a replay beside another.
 	 */
-	protected replayWhileLoading(eventStream: LogEvent<ABI>[], lastSyncStored: LastSync<ABI>): Promise<LastSync<ABI>> {
+	protected async replayWhileLoading(
+		eventStream: LogEvent<ABI>[],
+		lastSyncStored: LastSync<ABI>,
+		unlessCancelled: CancelOperations['unlessCancelled'],
+	): Promise<LastSync<ABI>> {
+		await unlessCancelled(Promise.resolve());
+		if (this._feed.executing) {
+			throw new Error(`already feeding... should not replay`);
+		}
 		return this._feed.next({newEvents: eventStream, lastSyncFetched: lastSyncStored, replay: true});
 	}
 
@@ -938,22 +950,6 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 		streamConfig?: ProvidedStreamConfig;
 	}): Promise<ReconfigureOutcome> {
 		this.disableProcessing();
-		try {
-			return await this.promiseToUpdateIndexer(update);
-		} finally {
-			// WHATEVER HAPPENED, as `updateProcessor` does: left blocked by a request that failed
-			// on the way (the chain check, the load), this generation would refuse every advance
-			// for ever without asking the node anything
-			this.reenableProcessing();
-		}
-	}
-
-	/** `updateIndexer`, with processing disabled around it. */
-	protected async promiseToUpdateIndexer(update: {
-		provider?: EIP1193CoreProvider;
-		source?: IndexingSource<ABI>;
-		streamConfig?: ProvidedStreamConfig;
-	}): Promise<ReconfigureOutcome> {
 		// The config this reconfigure will RUN under, hashed exactly as `reinit` will
 		// hash it below -- through the one resolve-then-hash step, so an unset
 		// `finality` cannot make the stored hash and the incoming one disagree for
@@ -1027,8 +1023,10 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 		);
 
 		if (resetNeeded) {
-			await this.processor.reset();
-			await this.load();
+			await this.processor
+				.reset()
+				.then((v) => this.load())
+				.then(() => this.reenableProcessing());
 		} else {
 			// The state SURVIVED a source that is not the one it was computed under, so
 			// the context it carries has to say so. Leaving the old list there would
@@ -1040,6 +1038,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 				this.lastSync.context.config = this.streamConfigHash;
 				this._onLastSyncUpdated();
 			}
+			this.reenableProcessing();
 		}
 		return {stateDiscarded: resetNeeded, sourceInvalidation: invalidation};
 	}
@@ -1294,7 +1293,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 		}
 	}
 
-	protected async promiseToLoad(): Promise<LastSync<ABI>> {
+	protected async promiseToLoad(unlessCancelled: CancelOperations['unlessCancelled']): Promise<LastSync<ABI>> {
 		const chainId = await getChainId(this.provider);
 		if (chainId !== this.source.chainId) {
 			throw new UnexpectedChainError(this.source.chainId, chainId, 'load');
@@ -1389,7 +1388,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 								// REPLAY and not feed: this stream carries its own verdicts, and this
 								// cursor is FRESH, so there is no window to derive them from. Fed as
 								// a fetch, a stored reorg replayed as two live branches at one height.
-								await this.replayWhileLoading(replayable, lastSyncFetched);
+								await this.replayWhileLoading(replayable, lastSyncFetched, unlessCancelled);
 							} else {
 								// A stream that holds a CURSOR and no events -- the ordinary state of a
 								// deployment whose contracts have emitted nothing yet, and what an empty
@@ -1460,7 +1459,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 								// The catch-up shape of the same replay: this cursor DOES hold a
 								// window, and it is what stops the events it already applied from
 								// being applied a second time on the way back through.
-								await this.replayWhileLoading(replayable, lastSyncFetched);
+								await this.replayWhileLoading(replayable, lastSyncFetched, unlessCancelled);
 							}
 						}
 					}

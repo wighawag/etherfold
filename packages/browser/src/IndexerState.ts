@@ -1996,7 +1996,12 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		// past either would ask for ever. Not the container's identity, which a switch to the
 		// snapshot changes under a run that goes on.
 		const stamp = disposals;
-		const over = () => disposals !== stamp || !wanted();
+		const over = () => disposals !== stamp || demotion !== undefined || !wanted();
+		/** Nothing is being retried any more: said, since a refusal ends the run without an advance to say it. */
+		const refused = () => {
+			hostRetrying = undefined;
+			publishToPort();
+		};
 		/** Say what was met and wait a second. False where there is nothing left to retry for. */
 		const pause = async (err: unknown): Promise<boolean> => {
 			if (over()) return false;
@@ -2017,6 +2022,7 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 			});
 		} catch (err) {
 			if (!isRetryable(err)) {
+				refused();
 				throw err;
 			}
 			return (await pause(err)) ? indexToLatest(wanted) : undefined;
@@ -2042,6 +2048,7 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 				lastSync = advanced;
 			} catch (err) {
 				if (!isRetryable(err)) {
+					refused();
 					throw err;
 				}
 				if (!(await pause(err))) return undefined;
