@@ -5,6 +5,8 @@ export type CancellablePromise<T> = PromiseLike<T> & {
 	cancel(): void;
 	cancelled: boolean;
 	completed: boolean;
+	/** Completed by a rejection. */
+	failed: boolean;
 };
 
 export class CancellablePromiseCancelled extends Error {
@@ -36,10 +38,12 @@ export function createCancellablePromise<T>(
 	let reject: RejectFunction;
 	let cancelled = false;
 	let completed = false;
+	let failed = false;
 
 	function rejectIfNotCancelledAlready(err: any) {
 		if (!cancelled && !completed) {
 			completed = true;
+			failed = true;
 			reject(err);
 		}
 	}
@@ -90,6 +94,11 @@ export function createCancellablePromise<T>(
 	Object.defineProperty(promise, 'completed', {
 		get: function () {
 			return completed;
+		},
+	});
+	Object.defineProperty(promise, 'failed', {
+		get: function () {
+			return failed;
 		},
 	});
 
@@ -143,7 +152,9 @@ export function createAction<T, U = undefined>(
 		};
 		if (_promise) {
 			if (_promise.completed) {
-				if (mode === 'once') {
+				// ONCE IT SUCCEEDED: a rejection is not an answer to keep, or a caller that
+				// retries is handed the first failure for ever and nothing is executed again
+				if (mode === 'once' && !_promise.failed) {
 					return _promise;
 				}
 			} else if (!_promise.cancelled) {

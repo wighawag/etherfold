@@ -213,6 +213,16 @@ export type HostProgress = {
 	 */
 	readonly failure?: PortError;
 	/**
+	 * WHAT THE DRIVER IS RETRYING, while it is: a failure waiting may fix (a
+	 * timeout, a rate limit), met by the last attempt and gone as soon as one works.
+	 *
+	 * The host has NOT stopped, which is what `failure` says, so this is its own
+	 * field and an app does not have to act on it. What it is for is the case that
+	 * lasts: a host in `loading`, or in `catching-up` with a cursor that stands
+	 * still, that has something to say about why.
+	 */
+	readonly retrying?: PortError;
+	/**
 	 * WHAT THE PUBLICATION INDEX GAVE THIS HOST, or ABSENT where it was given no
 	 * `publication` (ADR-0095): `SyncingState.publication`, carried across.
 	 *
@@ -886,6 +896,8 @@ export function sameProgress(a: HostProgress, b: HostProgress): boolean {
 		a.syncPercentage === b.syncPercentage &&
 		a.failure?.name === b.failure?.name &&
 		a.failure?.message === b.failure?.message &&
+		a.retrying?.name === b.retrying?.name &&
+		a.retrying?.message === b.retrying?.message &&
 		// Small plain values that change a handful of times per boot, so comparing
 		// their serialisations is exact and cheap.
 		JSON.stringify(a.publication) === JSON.stringify(b.publication) &&

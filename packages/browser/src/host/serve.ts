@@ -654,6 +654,8 @@ export function serveIndexerHost<ABI extends Abi, ProcessResultType, ProcessorCo
 	let lastSync: LastSync<ABI> | undefined;
 	let indexing = false;
 	let failure: PortError | undefined;
+	/** What the last attempt met and the driver is waiting to ask again, as `HostProgress.retrying` reports it. */
+	let retrying: PortError | undefined;
 	/** This host is FINISHED: disposed, and answering nothing ever again. */
 	let disposed = false;
 	/**
@@ -852,6 +854,7 @@ export function serveIndexerHost<ABI extends Abi, ProcessResultType, ProcessorCo
 			...(lastSync ? {lastToBlock: lastSync.lastToBlock, latestBlock: lastSync.latestBlock} : {}),
 			...(lastSync ? derivedProgress(lastSync, foldStartsAt()) : {}),
 			...(failure ? {failure} : {}),
+			...(retrying ? {retrying} : {}),
 			...(publication ? {publication} : {}),
 			...(streamSeed ? {streamSeed} : {}),
 			...(hotUpdate ? {hotUpdate} : {}),
@@ -934,16 +937,25 @@ export function serveIndexerHost<ABI extends Abi, ProcessResultType, ProcessorCo
 	 * that one re-fetches a chain for ever in order to be refused identically.
 	 */
 	async function withRetries<T>(step: () => Promise<T>, alive: () => boolean = () => true): Promise<T | undefined> {
-		while (!disposed && !stopRequested && alive()) {
-			try {
-				return await step();
-			} catch (error) {
-				if (!isRetryable(error)) throw error;
-				namedLogger.error(`the indexer host hit a transient failure; retrying in a second`, error);
-				await rest(1);
+		// every way out of here ends the retry: an answer, a refusal, a stop, a displacement
+		try {
+			while (!disposed && !stopRequested && alive()) {
+				try {
+					return await step();
+				} catch (error) {
+					if (!isRetryable(error)) throw error;
+					namedLogger.error(`the indexer host hit a transient failure; retrying in a second`, error);
+					// SAID on the port and not only in a log: a host that is failing is otherwise
+					// indistinguishable from a slow one (ADR-0082)
+					retrying = portErrorOf(error);
+					publish();
+					await rest(1);
+				}
 			}
+			return undefined;
+		} finally {
+			retrying = undefined;
 		}
-		return undefined;
 	}
 
 	/**

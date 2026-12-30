@@ -179,6 +179,39 @@ describe('a node that will not serve block 0 says the check could not be MADE', 
 	});
 });
 
+describe('a node that refuses block 0 as history it does not serve', () => {
+	it('is the node that has no block 0, quoted, and not a failure worth waiting out', async () => {
+		// ethereum-sepolia-rpc.publicnode.com, 2026-12-30
+		const refusal = Object.assign(
+			new Error('Archive requests require a personal token. Get one at: https://crypto.allnodes.com/publicnode'),
+			{code: -32602},
+		);
+		const {provider} = aNode({
+			earliest: {hash: PRUNED_FROM_HASH},
+			zero: () => {
+				throw refusal;
+			},
+		});
+
+		const error = await refusalFrom<GenesisBlockNotServedError>(anIndexer(provider).load());
+		expect(error).toBeInstanceOf(GenesisBlockNotServedError);
+		expect(error.retryable).toBe(false);
+		expect(error.cause).toBe(refusal);
+		expect(error.message).toContain('Archive requests require a personal token');
+		expect(error.message).toMatch(/skipGenesisCheck/);
+	});
+
+	it('is still worth waiting out where the archive is only having a bad day', async () => {
+		const {provider} = aNode({
+			earliest: {hash: GENESIS_HASH},
+			zero: () => {
+				throw new Error('archive backend temporarily unavailable');
+			},
+		});
+		await expect(anIndexer(provider).load()).rejects.toBeInstanceOf(GenesisCheckUnavailableError);
+	});
+});
+
 describe('a request that fails outright is not a verdict about the chain', () => {
 	it('is retryable, carries what the node said, and is neither of the other two', async () => {
 		const rpcFailure = new Error('429 rate limited');

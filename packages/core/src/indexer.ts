@@ -20,6 +20,7 @@ import type {
 	StreamRead,
 } from './types.js';
 import {LogEventFetcher} from './internal/decoding/LogEventFetcher.js';
+import {archiveRefusalFromError} from './internal/engine/RangeLogFetcher.js';
 import type {Abi} from 'abitype';
 import {
 	assertAscendingByBlock,
@@ -480,7 +481,18 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 		LastSync<ABI>,
 		{newEvents: LogEvent<ABI>[]; lastSyncFetched: LastSync<ABI>; replay?: boolean}
 	>(this.promiseToFeed.bind(this));
-	protected _load = createAction<LastSync<ABI>>(this.promiseToLoad.bind(this));
+	protected _load = createAction<LastSync<ABI>>(async ({unlessCancelled}) => {
+		try {
+			return await this.promiseToLoad();
+		} catch (error) {
+			// NOTHING IS LOADED, so no cursor may say otherwise: an advance asks this very
+			// field whether to load, and would go on from half a load. Not where this load was
+			// cancelled, since a newer one may have set it.
+			await unlessCancelled(Promise.resolve());
+			this.lastSync = undefined;
+			throw error;
+		}
+	});
 	protected _follow = createAction<LastSync<ABI>>(this.promiseToFollow.bind(this));
 	protected _save = createAction<
 		StreamWriteOutcome,
@@ -720,7 +732,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 			throw new Error(`feeding... should not load`);
 		}
 
-		// load only once, once loaded it will return the same result
+		// load only once, once loaded it will return the same result; one that FAILED is run again
 		return this._load.once();
 	}
 
@@ -1241,6 +1253,11 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 		try {
 			genesisBlock = await this.provider.request({method: 'eth_getBlockByNumber', params: [GENESIS_BLOCK, false]});
 		} catch (error) {
+			if (archiveRefusalFromError(error) !== undefined) {
+				// the node SAID it will not serve history to this connection, which is the same
+				// absence as answering with no block, and asking again gets the same words
+				throw new GenesisBlockNotServedError(expectedGenesisHash, error);
+			}
 			// nothing was learnt about the chain, so nothing is claimed about it
 			throw new GenesisCheckUnavailableError(expectedGenesisHash, error);
 		}

@@ -677,7 +677,8 @@ export class GenesisHashMismatchError extends Error {
 }
 
 /**
- * A provider that answered the genesis read with NO BLOCK.
+ * A provider that answered the genesis read with NO BLOCK, or refused it as
+ * history it does not serve to this connection (`cause` is then what it said).
  *
  * Not a verdict about the chain: the node did not say it has a different
  * genesis, it said it does not have block 0 to show. That is ordinary on a
@@ -699,9 +700,11 @@ export class GenesisBlockNotServedError extends Error {
 	constructor(
 		/** The `genesisHash` the source declares, which is what could not be checked. */
 		readonly expectedGenesisHash: string,
+		/** The provider's own refusal, where it refused rather than answering with nothing. */
+		readonly cause?: unknown,
 	) {
 		super(
-			`this provider served no block 0, so the genesis hash could not be CHECKED against the declared ` +
+			`this provider served no block 0${cause === undefined ? '' : ` ("${cause instanceof Error ? cause.message : String(cause)}")`}, so the genesis hash could not be CHECKED against the declared ` +
 				`${expectedGenesisHash}. This says nothing about which chain the node is on: a pruned or ` +
 				`partially-synced node simply does not hold genesis. Point at a node that serves block 0, or set ` +
 				`skipGenesisCheck to accept the chainId check alone as this deployment's identity guard.`,
