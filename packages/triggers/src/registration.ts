@@ -57,8 +57,9 @@ export type RegistrationVerifier = {
 	 * CORS beside `appOrigin`: a packaged app's page on its fixed loopback port
 	 * (`http://127.0.0.1:43117`). Each is named exactly as a browser sends it in
 	 * `Origin` (no wildcard, no trailing slash, no default port), and anything
-	 * else is refused when the API is built. They say who may READ an answer from
-	 * a browser and nothing about the proof, which `verify` checks as before.
+	 * else is refused when the API is built. They say from which pages a browser
+	 * may send a signed request and read its answer, and nothing about the proof,
+	 * which `verify` checks as before.
 	 */
 	pageOrigins?: readonly string[];
 	verify(request: RegistrationRequest): Promise<AcceptedProof | RefusedProof>;
@@ -88,7 +89,9 @@ function pageOriginsOf(pageOrigins: readonly string[]): readonly string[] {
 	for (const entry of pageOrigins as readonly unknown[]) {
 		let origin: string | undefined;
 		try {
-			origin = typeof entry === 'string' ? new URL(entry).origin : undefined;
+			const url = typeof entry === 'string' ? new URL(entry) : undefined;
+			// a page's origin is http(s): `ws://` and `ftp://` have one too, which no page has
+			origin = url && /^https?:$/.test(url.protocol) ? url.origin : undefined;
 		} catch {
 			origin = undefined;
 		}

@@ -59,7 +59,7 @@ The core bounds each call it makes to the outside by one per-call timeout, `call
 - **the gate**: `gate({signal})`;
 - **each feed read**: `feed.read(query, {signal})`;
 - **each predicate invocation**: `predicate(log, recipient, {signal})`, which passes the signal on to each `state.query(document, log, variables, {signal})` it makes, so the predicate is bounded as a whole and each read is cancelled with it;
-- **each delivery**: `adapter.deliver(delivery, {signal})`.
+- **each delivery**: `adapter.deliver(delivery, {signal, remainingMs})`, `remainingMs` being how long the delivery is still worth something, absent when it never expires.
 
 Each gets an `AbortSignal` that aborts at the timeout, and the built-ins (`canonicalFeed`, `rpcGate`, `stateReader`, `pushAction`, `rewardAction`) hand it to `fetch`. The core gives up at the timeout WHETHER OR NOT the callee honours the signal: a gate, feed, predicate or adapter of yours that ignores it still cannot hold the round past it (its promise is left to settle on its own, its result ignored). A timed-out gate, feed read or predicate fails the round with a `CallTimeoutError` (its `code` is `gate-timeout`, `feed-timeout` or `predicate-timeout`): nothing is committed for that page, it is read again next round, and the journal records `stalled` with that code and `recovered` once it moves again, as for an unreachable feed or a failing state read. A timed-out delivery is retried, like a `5xx` (backoff, then the retry budget, then a dead letter, ADR-0009, its `lastError` saying it did not answer in time); the attempt may still land at the target, which is what its idempotency key absorbs.
 

@@ -223,8 +223,8 @@ describe('CORS on the registration API', () => {
 // ---------------------------------------------------------------------------
 // THE APP'S OTHER PAGES. A packaged app serves the same app from a page of its
 // own, on a fixed port of the device's loopback: a second origin of the SAME
-// app, which the operator names exactly (`pageOrigins`). Only who may read the
-// answer from a browser changes; the proof is still for the app's one domain.
+// app, which the operator names exactly (`pageOrigins`). Only the pages a
+// browser may call from change; the proof is still for the app's one domain.
 // ---------------------------------------------------------------------------
 
 describe("CORS for the app's own pages at other origins (`pageOrigins`)", () => {
@@ -307,6 +307,8 @@ describe("CORS for the app's own pages at other origins (`pageOrigins`)", () => 
 			'http://127.0.0.1:80',
 			'HTTPS://Beta.Game.Test',
 			'capacitor://localhost',
+			'ws://127.0.0.1:43117',
+			'ftp://127.0.0.1',
 			'null',
 			'',
 		]) {

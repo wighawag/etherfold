@@ -9,6 +9,7 @@ import {
 	type ActionAdapter,
 	type DeliveryOutcome,
 } from '../src/index.js';
+import type {Lease} from '../src/lease.js';
 import {insertDeliveryStatement} from '../src/outbox.js';
 import {memoryDB} from './utils/db.js';
 import {BOARD, boardAbi} from './utils/etherfold.js';
@@ -189,6 +190,30 @@ describe('delivering the outbox', () => {
 			'by-row': [45_000, 15_000],
 			never: [undefined, undefined],
 		});
+	});
+
+	it('counts the remaining life from the call, after the lease it may have waited for', async () => {
+		const told: (number | undefined)[] = [];
+		const adapter: ActionAdapter = {
+			policy: {ttlMs: 60_000, maxAttempts: 1, backoff: {initialMs: 1, maxMs: 1}},
+			async deliver(_delivery, options) {
+				told.push(options?.remainingMs);
+				return {kind: 'delivered'};
+			},
+		};
+		// a renewal that takes 7 s, then one that outlasts the delivery
+		let renewalMs = 7000;
+		const lease = {
+			fence: async () => void (now += renewalMs),
+			guard: () => ({sql: '1', args: []}),
+		} as unknown as Lease;
+		const deliverer = createDeliverer({db, app: 'board', actions: {push: adapter}, clock: () => now, lease});
+		await enqueue('push', 'slow');
+		await deliverer.deliverDue();
+		renewalMs = 90_000;
+		await enqueue('push', 'too-slow');
+		await deliverer.deliverDue();
+		expect(told).toEqual([53_000, 0]);
 	});
 
 	it('honours an expiry the match set on the row itself', async () => {
