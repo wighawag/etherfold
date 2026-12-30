@@ -20,6 +20,7 @@ import type {
 	StreamRead,
 } from './types.js';
 import {LogEventFetcher} from './internal/decoding/LogEventFetcher.js';
+import {archiveRefusalFromError} from './internal/engine/RangeLogFetcher.js';
 import type {Abi} from 'abitype';
 import {
 	assertAscendingByBlock,
@@ -480,7 +481,18 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 		LastSync<ABI>,
 		{newEvents: LogEvent<ABI>[]; lastSyncFetched: LastSync<ABI>; replay?: boolean}
 	>(this.promiseToFeed.bind(this));
-	protected _load = createAction<LastSync<ABI>>(this.promiseToLoad.bind(this));
+	protected _load = createAction<LastSync<ABI>>(async ({unlessCancelled}) => {
+		try {
+			return await this.promiseToLoad(unlessCancelled);
+		} catch (error) {
+			// NOTHING IS LOADED, so no cursor may say otherwise: an advance asks this very
+			// field whether to load, and would go on from half a load. Not where this load was
+			// cancelled, since a newer one may have set it.
+			await unlessCancelled(Promise.resolve());
+			this.lastSync = undefined;
+			throw error;
+		}
+	});
 	protected _follow = createAction<LastSync<ABI>>(this.promiseToFollow.bind(this));
 	protected _save = createAction<
 		StreamWriteOutcome,
@@ -720,7 +732,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 			throw new Error(`feeding... should not load`);
 		}
 
-		// load only once, once loaded it will return the same result
+		// load only once, once loaded it will return the same result; one that FAILED is run again
 		return this._load.once();
 	}
 
@@ -798,6 +810,29 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 			throw new Error(`already feeding... should not replay`);
 		}
 
+		return this._feed.next({newEvents: eventStream, lastSyncFetched: lastSyncStored, replay: true});
+	}
+
+	/**
+	 * The replay a LOAD makes, which is `replay()` without its refusal to run beside
+	 * an advance: a load may run INSIDE one (`promiseToIndex` loads where nothing is
+	 * loaded), and that advance is waiting for it rather than racing it. Refused
+	 * there, a generation over a stored stream could never load from an advance,
+	 * and every retry of it would meet the same refusal.
+	 *
+	 * What it still refuses is what `replay()` refused there by accident as well: a
+	 * load that was CANCELLED (a reconfigure replaced it) and runs on, which would
+	 * fold beside the one that replaced it, and a replay beside another.
+	 */
+	protected async replayWhileLoading(
+		eventStream: LogEvent<ABI>[],
+		lastSyncStored: LastSync<ABI>,
+		unlessCancelled: CancelOperations['unlessCancelled'],
+	): Promise<LastSync<ABI>> {
+		await unlessCancelled(Promise.resolve());
+		if (this._feed.executing) {
+			throw new Error(`already feeding... should not replay`);
+		}
 		return this._feed.next({newEvents: eventStream, lastSyncFetched: lastSyncStored, replay: true});
 	}
 
@@ -1241,6 +1276,11 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 		try {
 			genesisBlock = await this.provider.request({method: 'eth_getBlockByNumber', params: [GENESIS_BLOCK, false]});
 		} catch (error) {
+			if (archiveRefusalFromError(error) !== undefined) {
+				// the node SAID it will not serve history to this connection, which is the same
+				// absence as answering with no block, and asking again gets the same words
+				throw new GenesisBlockNotServedError(expectedGenesisHash, error);
+			}
 			// nothing was learnt about the chain, so nothing is claimed about it
 			throw new GenesisCheckUnavailableError(expectedGenesisHash, error);
 		}
@@ -1253,7 +1293,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 		}
 	}
 
-	protected async promiseToLoad(): Promise<LastSync<ABI>> {
+	protected async promiseToLoad(unlessCancelled: CancelOperations['unlessCancelled']): Promise<LastSync<ABI>> {
 		const chainId = await getChainId(this.provider);
 		if (chainId !== this.source.chainId) {
 			throw new UnexpectedChainError(this.source.chainId, chainId, 'load');
@@ -1348,7 +1388,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 								// REPLAY and not feed: this stream carries its own verdicts, and this
 								// cursor is FRESH, so there is no window to derive them from. Fed as
 								// a fetch, a stored reorg replayed as two live branches at one height.
-								await this.replay(replayable, lastSyncFetched);
+								await this.replayWhileLoading(replayable, lastSyncFetched, unlessCancelled);
 							} else {
 								// A stream that holds a CURSOR and no events -- the ordinary state of a
 								// deployment whose contracts have emitted nothing yet, and what an empty
@@ -1419,7 +1459,7 @@ export class IndexerGeneration<ABI extends Abi, ProcessResultType = void> {
 								// The catch-up shape of the same replay: this cursor DOES hold a
 								// window, and it is what stops the events it already applied from
 								// being applied a second time on the way back through.
-								await this.replay(replayable, lastSyncFetched);
+								await this.replayWhileLoading(replayable, lastSyncFetched, unlessCancelled);
 							}
 						}
 					}

@@ -828,6 +828,12 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 	let hostPhase: SyncPhase = 'waiting';
 	/** WHY the loop stopped, where it stopped on something waiting cannot fix. */
 	let hostFailure: PortError | undefined;
+	/** How many times this hook was stopped, read as a stamp across the first load (see `startAutoIndexing`). */
+	let stops = 0;
+	/** How many times this hook was disposed, read as a stamp across a run's retries (see `indexToLatest`). */
+	let disposals = 0;
+	/** What the last attempt met and the loop is waiting to ask again, as `HostProgress.retrying` reports it. */
+	let hostRetrying: PortError | undefined;
 	/** Every wire a `mainThreadHost()` handed out and has not been let go of. */
 	const wires = new Set<MainThreadHosting>();
 	/**
@@ -1647,7 +1653,8 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		setSyncing({loading: true});
 		try {
 			const lastSync = await indexer.load();
-			setSyncing({loading: false});
+			// a failure to load an earlier attempt published is over; any other error is not this one's to clear
+			setSyncing({loading: false, ...($syncing.error?.id === 'FAILED_TO_LOAD' ? {error: undefined} : {})});
 			// A load is an advance for every generation -- for a follower it is the whole
 			// re-fold of the stored stream -- so it is where a successor first has a cursor.
 			reportGenerationProgress();
@@ -1659,6 +1666,9 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 			// change -- and `loading` still has to come down either way.
 			setSyncing({
 				loading: false,
+				// a cursor published half way through is not a loaded one, and the gate above
+				// would take it for one and never load again
+				lastSync: undefined,
 				...(isStoreWriterChanged(err) ? {} : {error: {message: 'Failed to load', id: 'FAILED_TO_LOAD'}}),
 			});
 			throw err;
@@ -1732,6 +1742,7 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		// worker host cannot answer it differently -- and it is asked of every generation
 		// the container holds, so a successor still rebuilding says `catching-up` even
 		// while the generation answering reads is level.
+		hostRetrying = undefined;
 		enterHostPhase(phaseAfterCycle(indexer));
 		// Unconditionally, unlike the cursor above: this is read from the container as
 		// it stands NOW, so a pointer that moved during the cycle is already accounted
@@ -1921,7 +1932,7 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		});
 	}
 
-	async function indexMoreAndCatchupIfNeeded(): Promise<LastSync<ABI> | undefined> {
+	async function indexMoreAndCatchupIfNeeded(wanted?: () => boolean): Promise<LastSync<ABI> | undefined> {
 		const lastSync = await whileWriting(async () => {
 			await setupIndexing();
 			if (!indexer) {
@@ -1942,7 +1953,7 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		// awaiting this wait out a successor's entire rebuild for a state it can
 		// already read.
 		if (lastSync.lastToBlock !== lastSync.latestBlock) {
-			return indexToLatest();
+			return indexToLatest(wanted);
 		}
 
 		return lastSync;
@@ -1979,8 +1990,25 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 	 * offer is refused identically for ever. Swallowing it here is what turned a
 	 * permanent refusal into a silent infinite re-fetch.
 	 */
-	async function indexToLatest(): Promise<LastSync<ABI> | undefined> {
+	async function indexToLatest(wanted: () => boolean = () => true): Promise<LastSync<ABI> | undefined> {
 		let lastSync: LastSync<ABI> | undefined;
+		// Whether this hook was disposed since, or the loop that asked stopped: a run retrying
+		// past either would ask for ever. Not the container's identity, which a switch to the
+		// snapshot changes under a run that goes on.
+		const stamp = disposals;
+		const over = () => disposals !== stamp || demotion !== undefined || !wanted();
+		/** Nothing is being retried any more: said, since a refusal ends the run without an advance to say it. */
+		const refused = () => {
+			hostRetrying = undefined;
+			publishToPort();
+		};
+		/** Say what was met and wait a second. False where there is nothing left to retry for. */
+		const pause = async (err: unknown): Promise<boolean> => {
+			if (over()) return false;
+			reportRetrying(err);
+			await new Promise((resolve) => setTimeout(resolve, 1000));
+			return !over();
+		};
 
 		try {
 			lastSync = await whileWriting(async () => {
@@ -1994,14 +2022,10 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 			});
 		} catch (err) {
 			if (!isRetryable(err)) {
+				refused();
 				throw err;
 			}
-			return new Promise((resolve) => {
-				setTimeout(async () => {
-					const result = await indexToLatest();
-					resolve(result);
-				}, 1000);
-			});
+			return (await pause(err)) ? indexToLatest(wanted) : undefined;
 		}
 
 		if (!lastSync) {
@@ -2024,11 +2048,10 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 				lastSync = advanced;
 			} catch (err) {
 				if (!isRetryable(err)) {
+					refused();
 					throw err;
 				}
-				await new Promise((resolve) => {
-					setTimeout(resolve, 1000);
-				});
+				if (!(await pause(err))) return undefined;
 			}
 		}
 
@@ -2046,9 +2069,22 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		// A demoted tab does not start indexing again on being asked to: it becomes a
 		// writer again by CLAIMING again (a new store, a new `init`), and a loop started
 		// here would fetch a chain in order to be refused by every write it made.
-		if (!(await whileWriting(() => setupIndexing()))) {
-			return false;
+		const stamp = stops;
+		let failedToLoad: unknown;
+		try {
+			if (!(await whileWriting(() => setupIndexing()))) {
+				return false;
+			}
+		} catch (err) {
+			// A LOAD THAT WAITING MAY FIX is the loop's to ask again, exactly as the worker
+			// host's driver does, and `syncing.error` says so meanwhile. What waiting cannot
+			// fix, and a hook with nothing to load, is thrown to the caller.
+			if (!isRetryable(err) || !indexer) throw err;
+			failedToLoad = err;
 		}
+		// STOPPED, DEMOTED OR DISPOSED WHILE IT LOADED: each of them says no further request is
+		// made, and starting the loop now would undo it.
+		if (stops !== stamp) return false;
 		if (!$syncing.autoIndexing) {
 			// A NEW ATTEMPT CLEARS THE OLD REFUSAL, exactly as the worker host's
 			// `startIndexing` does (`host/serve.ts`): `hostFailure` describes the loop that
@@ -2057,7 +2093,12 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 			hostFailure = undefined;
 			// a head announced to the PREVIOUS loop is not this one's to act on
 			headAnnounced = false;
-			_auto_index();
+			if (failedToLoad !== undefined) {
+				setSyncing({autoIndexing: true});
+				retryAfterPause(failedToLoad);
+			} else {
+				_auto_index();
+			}
 			return true;
 		} else {
 			return false;
@@ -2106,6 +2147,8 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 
 	function stopAutoIndexing(): boolean {
 		wantsAutoIndexing = false;
+		stops++;
+		hostRetrying = undefined;
 		if ($syncing.autoIndexing) {
 			if (indexingTimeout) {
 				clearTimeout(indexingTimeout);
@@ -2150,6 +2193,7 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 	// it captured (which is what a hot reload wants) reuses that store and whatever it holds.
 	function dispose() {
 		// 1. stop auto-indexing and unconditionally clear the timer (a tick may have armed it).
+		disposals++;
 		stopAutoIndexing();
 		if (indexingTimeout) {
 			clearTimeout(indexingTimeout);
@@ -2279,6 +2323,20 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		cycling = run;
 	}
 
+	/** Run the next cycle after one interval, since the last attempt met something waiting may fix, and say so. */
+	function retryAfterPause(err: unknown): void {
+		namedLogger.error(`ERROR, retry in ${autoIndexingInterval} seconds`, err);
+		retryPending = true;
+		indexingTimeout = setTimeout(_auto_index, autoIndexingInterval * 1000);
+		reportRetrying(err);
+	}
+
+	/** SAID on the port and not only in a log: a host that is failing is otherwise indistinguishable from a slow one. */
+	function reportRetrying(err: unknown): void {
+		hostRetrying = portErrorOf(err);
+		publishToPort();
+	}
+
 	async function _auto_index_cycle() {
 		retryPending = false;
 		setSyncing({autoIndexing: true});
@@ -2288,7 +2346,7 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		const driving = indexer;
 		try {
 			const cursorsBefore = cursorsOf(indexer);
-			const lastSync = await indexMoreAndCatchupIfNeeded();
+			const lastSync = await indexMoreAndCatchupIfNeeded(() => $syncing.autoIndexing);
 			if (indexer !== driving) return;
 			if (!lastSync) {
 				// DEMOTED. The loop is not re-armed: this tab reads from here on, and
@@ -2342,20 +2400,31 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 				// reader", while this means "the caller is wrong, revert first or stop".
 				// Both stop the loop, and an app must be able to tell them apart, so this
 				// one leaves `syncing.demotion` alone and reports through `syncing.error`.
+				//
+				// A LOAD may be what was refused, on an attempt after one that only failed
+				// (`startAutoIndexing`): `setupIndexing` has published that under its own id,
+				// which stays, since no write was made.
+				const refusedLoad = $syncing.error?.id === 'FAILED_TO_LOAD';
 				namedLogger.error(
-					`STOPPED auto-indexing: the store refused a write and waiting cannot change that, so the loop is not ` +
-						`re-armed. Fix what is being offered (a reorged height must be REVERTED before its replacement is ` +
-						`applied) and start indexing again.`,
+					refusedLoad
+						? `STOPPED auto-indexing: the load was refused and waiting cannot change that, so the loop is not re-armed.`
+						: `STOPPED auto-indexing: the store refused a write and waiting cannot change that, so the loop is not ` +
+								`re-armed. Fix what is being offered (a reorged height must be REVERTED before its replacement is ` +
+								`applied) and start indexing again.`,
 					err,
 				);
 				setSyncing({
 					autoIndexing: false,
-					error: {message: (err as Error)?.message ?? String(err), id: 'WriteRefused'},
+					error: {
+						message: (err as Error)?.message ?? String(err),
+						id: refusedLoad ? 'FAILED_TO_LOAD' : 'WriteRefused',
+					},
 				});
 				// A host that merely stopped reporting is indistinguishable from a slow one
 				// (ADR-0082), so a tab holding a port is told WHY rather than left to infer it
 				// from a number that stopped moving.
 				hostFailure = portErrorOf(err);
+				hostRetrying = undefined;
 				enterHostPhase('refused');
 				return;
 			}
@@ -2365,10 +2434,8 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 			if (!$syncing.autoIndexing) {
 				return;
 			}
-			namedLogger.error('ERROR, retry in 1 seconds', err);
 			cycling = undefined;
-			retryPending = true;
-			indexingTimeout = setTimeout(_auto_index, autoIndexingInterval * 1000);
+			retryAfterPause(err);
 			return;
 		}
 	}
@@ -2408,6 +2475,7 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 			...(lastSync ? {lastToBlock: lastSync.lastToBlock, latestBlock: lastSync.latestBlock} : {}),
 			...(lastSync ? derivedProgress(lastSync, indexer?.defaultFromBlock ?? 0) : {}),
 			...(hostFailure ? {failure: hostFailure} : {}),
+			...(hostRetrying ? {retrying: hostRetrying} : {}),
 			// What this hook STARTED FROM, as the port reports it in every shape: the same
 			// values `syncing` carries, so a tab reading the port is told what a tab reading
 			// the stores is.
@@ -2735,9 +2803,10 @@ export function createIndexerState<ABI extends Abi, ProcessResultType, Processor
 		get promotion(): UsedPromotionConfig | undefined {
 			return indexer ? indexer.promotion : undefined;
 		},
-		indexToLatest,
+		// wrapped, so what a caller passes (an event, from a handler) is not taken for `wanted`
+		indexToLatest: () => indexToLatest(),
 		indexMore,
-		indexMoreAndCatchupIfNeeded,
+		indexMoreAndCatchupIfNeeded: () => indexMoreAndCatchupIfNeeded(),
 		startAutoIndexing,
 		stopAutoIndexing,
 		/**

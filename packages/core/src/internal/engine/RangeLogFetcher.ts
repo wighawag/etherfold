@@ -588,7 +588,10 @@ function looksLikeArchiveRefusal(text: unknown): text is string {
 	if (typeof text !== 'string') {
 		return false;
 	}
-	const lowered = text.toLowerCase();
+	// what the NODE said, and not the URL a provider quotes beside it (`Failed To Fetch
+	// (status = 429) at https://archive.example/?token=...`): an endpoint may be named for
+	// its archive and carry its credential, and every passing failure of it would be final
+	const lowered = text.toLowerCase().replace(/\b(?:https?|wss?):\/\/\S+/g, '');
 	return lowered.indexOf('archive') !== -1 && ARCHIVE_ACCESS_GATE.test(lowered);
 }
 

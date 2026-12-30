@@ -575,6 +575,8 @@ export function readerProgress(
 		...(leader?.blocksBehindTip !== undefined ? {blocksBehindTip: leader.blocksBehindTip} : {}),
 		...(leader?.numBlocksProcessedSoFar !== undefined ? {numBlocksProcessedSoFar: leader.numBlocksProcessedSoFar} : {}),
 		...(leader?.syncPercentage !== undefined ? {syncPercentage: leader.syncPercentage} : {}),
+		// the leader is still trying, and these figures are its own
+		...(leader?.retrying ? {retrying: leader.retrying} : {}),
 		election,
 	};
 }
