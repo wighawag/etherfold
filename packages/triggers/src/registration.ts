@@ -116,9 +116,9 @@ export function createRegistrationAPI(options: {registry: TriggerRegistry; verif
 
 	// CORS for the one app the verifier serves, at its own origin and the further
 	// ones its pages have (`pageOrigins`), never `*`: a browser app sends a JSON
-	// body and the SIGNATURE header, so every call is preflighted. Every response carries the allow-origin, refusals included, so
-	// the app can read the reason; another origin gets none and its browser
-	// blocks the call. No credentials: the proof is in the request, not a cookie.
+	// body and the SIGNATURE header, so every call is preflighted. Every response
+	// carries the allow-origin, refusals included, so the app can read the reason;
+	// another origin gets none and its browser blocks the call. No credentials: the proof is in the request, not a cookie.
 	// The proof checks are untouched, and the path is not rewritten (it is what
 	// the client signed).
 	const allowed = [
