@@ -27,7 +27,11 @@ export type DeliveryPolicy = {
 /** What one attempt came to. */
 export type DeliveryOutcome =
 	| {kind: 'delivered'}
-	/** Worth trying again (a 5xx, a timeout, a partial failure). */
+	/**
+	 * Worth trying again (a 5xx, a timeout, a partial failure). `retryAfterMs` is
+	 * what the target asked to wait (its `Retry-After`): the next attempt waits the
+	 * longer of it and the policy's own backoff.
+	 */
 	| {kind: 'retry'; error: string; retryAfterMs?: number}
 	/** Never worth trying again as configured (a refusal): dead-lettered at once, requeueable by an operator. */
 	| {kind: 'dead'; error: string};
@@ -42,9 +46,11 @@ export type ActionAdapter = {
 	 * passes a `signal` that aborts at its per-call timeout (etherfold ADR-0101),
 	 * and counts an attempt that has not answered by then as a retry whether or
 	 * not it honours the signal; the target's idempotency key absorbs one that
-	 * still lands.
+	 * still lands. It also passes `remainingMs`, how long from now the delivery is
+	 * still worth something (until its own expiry, or the policy's `ttlMs`), for a
+	 * target that holds what it is sent; absent, the delivery never expires.
 	 */
-	deliver(delivery: DeliveryRecord, options?: {signal?: AbortSignal}): Promise<DeliveryOutcome>;
+	deliver(delivery: DeliveryRecord, options?: {signal?: AbortSignal; remainingMs?: number}): Promise<DeliveryOutcome>;
 };
 
 /**
@@ -191,9 +197,13 @@ export function createDeliverer(options: {
 				// the attempt is the call the fence covers: started only with the margin left on the lease
 				await lease?.fence();
 				report.attempted++;
+				// read after the fence, which may have written the lease: what is left as the call starts
+				const remaining = expiresAt === undefined ? {} : {remainingMs: Math.max(0, expiresAt - clock())};
 				let outcome: DeliveryOutcome;
 				try {
-					outcome = await withTimeout('delivery', callTimeoutMs, (signal) => adapter.deliver(delivery, {signal}));
+					outcome = await withTimeout('delivery', callTimeoutMs, (signal) =>
+						adapter.deliver(delivery, {signal, ...remaining}),
+					);
 				} catch (error) {
 					outcome = {kind: 'retry', error: error instanceof Error ? error.message : String(error)};
 				}
@@ -206,7 +216,8 @@ export function createDeliverer(options: {
 					await settle(delivery, 'dead', now, attempts, outcome.error);
 					report.dead++;
 				} else {
-					const wait = outcome.retryAfterMs ?? backoffOf(adapter.policy, attempts);
+					// a target that asks for less than our own backoff does not make us hurry
+					const wait = Math.max(outcome.retryAfterMs ?? 0, backoffOf(adapter.policy, attempts));
 					const guard = lease?.guard();
 					const {results: retried} = await db
 						.prepare(

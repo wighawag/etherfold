@@ -140,6 +140,57 @@ describe('delivering the outbox', () => {
 		expect(await readJournal(db, 'board', {kind: 'expired'})).toHaveLength(1);
 	});
 
+	it("waits the longer of the target's Retry-After and its own backoff", async () => {
+		const adapter = scripted(
+			[
+				{kind: 'retry', error: 'a 429', retryAfterMs: 60_000},
+				{kind: 'retry', error: 'a 429', retryAfterMs: 5000},
+				{kind: 'retry', error: 'a 429', retryAfterMs: 0},
+			],
+			{maxAttempts: 10, backoff: {initialMs: 10_000, maxMs: 40_000}},
+		);
+		const deliverer = createDeliverer({db, app: 'board', actions: {push: adapter}, clock: () => now});
+		await enqueue('push', 'k');
+		// asked for longer than its own 10 s; then for less than its own 20 s, then 40 s
+		for (const wait of [60_000, 20_000, 40_000]) {
+			await deliverer.deliverDue();
+			expect((await listDeliveries(db, 'board'))[0]).toMatchObject({status: 'pending', nextAttemptAt: now + wait});
+			now += wait;
+		}
+	});
+
+	it('tells the adapter how long the delivery is still worth something, by its own expiry or the policy, or nothing', async () => {
+		const told: Record<string, (number | undefined)[]> = {};
+		const recording = (policy: ActionAdapter['policy']): ActionAdapter => ({
+			policy,
+			async deliver(delivery, options) {
+				(told[delivery.key] ??= []).push(options?.remainingMs);
+				return {kind: 'retry', error: 'down'};
+			},
+		});
+		const backoff = {initialMs: 30_000, maxMs: 30_000};
+		const deliverer = createDeliverer({
+			db,
+			app: 'board',
+			actions: {
+				push: recording({ttlMs: 60_000, maxAttempts: 9, backoff}),
+				reward: recording({maxAttempts: 9, backoff}),
+			},
+			clock: () => now,
+		});
+		await enqueue('push', 'by-policy');
+		await enqueue('push', 'by-row', now + 45_000);
+		await enqueue('reward', 'never');
+		await deliverer.deliverDue();
+		now += 30_000;
+		await deliverer.deliverDue();
+		expect(told).toEqual({
+			'by-policy': [60_000, 30_000],
+			'by-row': [45_000, 15_000],
+			never: [undefined, undefined],
+		});
+	});
+
 	it('honours an expiry the match set on the row itself', async () => {
 		const adapter = scripted([], {maxAttempts: 1, backoff: {initialMs: 1, maxMs: 1}});
 		const deliverer = createDeliverer({db, app: 'board', actions: {push: adapter}, clock: () => now});

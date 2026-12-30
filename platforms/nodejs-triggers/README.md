@@ -119,7 +119,12 @@ export default defineConfig({
 			// how a registration proves its address; without one this app serves no routes.
 			// delegated-identity's proof, the one push-notification-server's `/register` checks:
 			// `domain` is this app's, and a proof for any other app is refused on its routes
-			verifier: delegatedIdentityVerifier({serverOrigin, domain: 'greetings.example.com'}),
+			verifier: delegatedIdentityVerifier({
+				serverOrigin,
+				domain: 'greetings.example.com',
+				// this app's page in its packaged (Android) app, on its fixed port; leave it out without one
+				pageOrigins: ['http://127.0.0.1:43117'],
+			}),
 			// the bound on each call to the outside (the gate, a feed read, a predicate, a delivery); 10 s when absent
 			callTimeoutMs: 10_000,
 			// how long this app's lease lasts (one ticker of the app at a time); 60 s when absent,
@@ -212,7 +217,7 @@ The reward service is yours. It receives, with `Authorization: Bearer <token>` a
 }
 ```
 
-It MUST honour the key (the same key twice is one award: answer the second with the first's `2xx`), because delivery is at-least-once. A `2xx` is delivered; `408`, `409` (the key still in flight), `429` and `5xx` are retried with backoff (`Retry-After` honoured); any other status dead-letters at once. Retries run for about five days by default before a dead letter.
+It MUST honour the key (the same key twice is one award: answer the second with the first's `2xx`), because delivery is at-least-once. A `2xx` is delivered; `408`, `409` (the key still in flight), `429` and `5xx` are retried with backoff (after the longer of `Retry-After` and the backoff); any other status dead-letters at once. Retries run for about five days by default before a dead letter.
 
 ### The state a predicate reads
 
@@ -235,7 +240,13 @@ With `delegatedIdentityVerifier`, the proof is [delegated-identity](https://gith
 
 An app whose verifier has an `identityChain` (the game above) also takes accounts with code, a Safe or a smart or post-quantum account, checked with ERC-1271 on that one chain; one without (the greetings demo) takes EOAs only, as before identity chains existed. When the identity chain cannot be read, the route answers `503 verifier-unavailable` rather than `401`, and the client may send the same signed request again. The RPC must allow the verifier's `eth_call` gas (30,000,000 by default), and the cache lifetimes are security parameters, the positive one (10 minutes) being how long a contract account's revoked owner or rotated key can still register: both are described in [`@etherfold/triggers`' README](../../packages/triggers/README.md).
 
-Each app's routes answer CORS for that app's origin (its verifier's `domain`'s) and no other, so the app's pages call its routes straight from the browser and no app's pages can call another's.
+Each app's routes answer CORS for that app's origin (its verifier's `domain`'s) and for the further origins its verifier lists as `pageOrigins`, and no other, so the app's pages call its routes straight from the browser and no app's pages can call another's.
+
+`pageOrigins` is for the same app's pages served from elsewhere, chiefly a packaged app, whose page has the origin `http://127.0.0.1:<port>` on the device. Name each exactly as a browser sends it, port included: there is no wildcard, an entry with a path, a trailing slash or a default port is refused at start, and "any port of 127.0.0.1" cannot be said, so the packaged app needs a fixed port, one no other app of yours uses. What listing one opens:
+
+- **To a page at that origin, reading the answers, and nothing more.** CORS never was what protects a registration: anything that is not a browser can send the same request today. The proof is, and it does not change: it must be for the app's `domain`, so a wallet's signature for `http://127.0.0.1:<port>` itself is refused, listed or not. There is no cookie for a browser to add by itself.
+- **On a device, that origin belongs to whatever program holds the port.** Another program there, or a page it serves to the device's browser, gets the same reading of answers. Without the account's signing key it gets refusals (`401`); with it, it needs no browser at all. So the key is what the packaged app must keep to itself.
+- **For that app only.** Another app's routes do not answer it unless that app lists it too.
 
 The routes are checked at the full path the service sees, the `/{app}` prefix included, which is the path the client signs: a client of the app `greetings` signs `/greetings/subscriptions`, and a request signed for `/subscriptions` is refused there. So serve the API at the root of `serverOrigin`: a proxy that strips a prefix or rewrites the path would refuse every request, and a `serverOrigin` with a path is refused when the verifier is built.
 

@@ -386,6 +386,35 @@ describe('the path a client signed, prefix included', () => {
 	});
 });
 
+describe("an app's own pages at other origins", () => {
+	it("are allowed on that app's routes only, and its website's origin still is", async () => {
+		const page = {a: 'http://127.0.0.1:43117', b: 'http://127.0.0.1:43118'};
+		const verifier = (domain: string, pageOrigin: string) =>
+			delegatedIdentityVerifier({serverOrigin: SERVER_ORIGIN, domain, pageOrigins: [pageOrigin]});
+		const app = (indexer: string, extra: Partial<AppConfig>) =>
+			appConfig({indexer, chainId: '1', feed: scriptedFeed(indexer, []).fetch, action: recordingAction(), extra});
+		const node = await start({
+			database: `file:${join(dir, 'triggers.db')}`,
+			apps: {
+				a: app('board', {verifier: verifier('a.test', page.a)}),
+				b: app('forum', {verifier: verifier('b.test', page.b)}),
+			},
+		});
+		const allowed = async (path: string, origin: string) =>
+			(
+				await node.api!.request(`${SERVER_ORIGIN}${path}`, {
+					method: 'OPTIONS',
+					headers: {Origin: origin, 'Access-Control-Request-Method': 'POST'},
+				})
+			).headers.get('Access-Control-Allow-Origin');
+		expect(await allowed('/a/subscriptions', page.a)).toBe(page.a);
+		expect(await allowed('/a/subscriptions', 'https://a.test')).toBe('https://a.test');
+		expect(await allowed('/b/subscriptions', page.b)).toBe(page.b);
+		expect(await allowed('/a/subscriptions', page.b)).toBeNull();
+		expect(await allowed('/b/subscriptions', page.a)).toBeNull();
+	});
+});
+
 describe('one broken app holds only itself', () => {
 	async function brokenBeside(broken: Partial<AppConfig>, brokenFeed: typeof fetch) {
 		const notifyA = recordingAction();

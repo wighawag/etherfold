@@ -71,6 +71,16 @@ describe('the push adapter (push-notification-server, S1-1 and S1-4)', () => {
 		expect(outcomes[2]).toMatchObject({retryAfterMs: 120_000});
 	});
 
+	it('sends the push with a ttl of what is left of its life, in the whole seconds the server takes', async () => {
+		const target = recordingTarget(() => ({status: 200}));
+		const push = pushAction({url: 'https://push.test', domain: 'app.test', token: 't', fetch: target.fetch});
+		for (const remainingMs of [60 * 60 * 1000, 1999, 999, 100 * 24 * 60 * 60 * 1000, undefined]) {
+			await push.deliver(delivery, remainingMs === undefined ? {} : {remainingMs});
+		}
+		// rounded down (0 is "now or never"), at most the server's four weeks, and left to the server without an end
+		expect(target.requests.map((r) => (r.body as {ttl?: number}).ttl)).toEqual([3600, 1, 0, 2_419_200, undefined]);
+	});
+
 	it('expires by default, and may fire from either lane', () => {
 		const push = pushAction({url: 'https://push.test', domain: 'd', token: 't'});
 		expect(push.policy.ttlMs).toBeGreaterThan(0);
@@ -123,6 +133,13 @@ describe('the reward adapter (an operator reward service, S2-6)', () => {
 			total += Math.min(backoff.maxMs, backoff.initialMs * (backoff.factor ?? 2) ** (attempt - 1));
 		}
 		expect(total).toBeGreaterThan(3 * 24 * 60 * 60 * 1000);
+	});
+
+	it('says nothing of a remaining life to the reward service', async () => {
+		const target = recordingTarget(() => ({status: 201}));
+		const reward = rewardAction({url: 'https://rewards.test', token: 'r', fetch: target.fetch});
+		await reward.deliver(delivery, {remainingMs: 1000});
+		expect(target.requests[0]!.body).not.toHaveProperty('ttl');
 	});
 
 	it('retries a 409 (the same key in flight) and a 5xx, dead-letters any other refusal', async () => {

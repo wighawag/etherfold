@@ -89,6 +89,16 @@ describe('pushAction against push-notification-server', () => {
 		expect(server.sent.map((s) => s.endpoint)).toEqual([phone.endpoint, laptop.endpoint]);
 	});
 
+	it('keeps a push at the push service for what is left of its life, not for the server day', async () => {
+		await server.register(alice);
+		expect(await push.deliver(deliveryTo(alice.address, 'k6'), {remainingMs: 59 * 60 * 1000 + 500})).toEqual({
+			kind: 'delivered',
+		});
+		expect(await push.deliver(deliveryTo(alice.address, 'k7'), {remainingMs: 400})).toEqual({kind: 'delivered'});
+		expect(await push.deliver(deliveryTo(alice.address, 'k8'))).toEqual({kind: 'delivered'});
+		expect(server.sent.map((s) => s.ttl)).toEqual([59 * 60, 0, 24 * 60 * 60]);
+	});
+
 	it("delivers nothing, successfully, to a wallet with no device; dead-letters another domain's token", async () => {
 		expect(await push.deliver(deliveryTo(alice.address, 'k3'))).toEqual({kind: 'delivered'});
 

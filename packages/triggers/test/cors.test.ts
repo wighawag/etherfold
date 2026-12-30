@@ -219,3 +219,108 @@ describe('CORS on the registration API', () => {
 		);
 	});
 });
+
+// ---------------------------------------------------------------------------
+// THE APP'S OTHER PAGES. A packaged app serves the same app from a page of its
+// own, on a fixed port of the device's loopback: a second origin of the SAME
+// app, which the operator names exactly (`pageOrigins`). Only who may read the
+// answer from a browser changes; the proof is still for the app's one domain.
+// ---------------------------------------------------------------------------
+
+describe("CORS for the app's own pages at other origins (`pageOrigins`)", () => {
+	const PACKAGED = 'http://127.0.0.1:43117';
+	const withPages = (pageOrigins: string[], domain = DOMAIN) =>
+		createRegistrationAPI({
+			registry,
+			verifier: delegatedIdentityVerifier({serverOrigin: SERVER_ORIGIN, domain, pageOrigins}),
+		});
+
+	it("allows a preflight from the app's origin and from each listed one, on every route, and names the one that asked", async () => {
+		const api = withPages([PACKAGED, 'https://beta.game.test']);
+		for (const route of ROUTES) {
+			for (const origin of [APP_ORIGIN, PACKAGED, 'https://beta.game.test']) {
+				const response = await preflight(route, origin, api);
+				expect(response.status).toBe(204);
+				expect(response.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+				expect(list(response.headers.get('Vary'))).toContain('origin');
+				expect(response.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+			}
+		}
+	});
+
+	it('gives no allow-origin to an origin that is close to a listed one', async () => {
+		const api = withPages([PACKAGED]);
+		for (const origin of [
+			'http://127.0.0.1',
+			'http://127.0.0.1:43118',
+			'http://127.0.0.1:4311',
+			'https://127.0.0.1:43117',
+			'http://localhost:43117',
+			'http://[::1]:43117',
+			'http://127.0.0.1:43117.evil.test',
+			'null',
+			'https://evil.test',
+		]) {
+			const response = await preflight('/subscriptions', origin, api);
+			expect(response.headers.get('Access-Control-Allow-Origin'), origin).toBeNull();
+			expect(list(response.headers.get('Vary'))).toContain('origin');
+		}
+		// and none is listed unless the operator lists it
+		expect((await preflight('/subscriptions', PACKAGED)).headers.get('Access-Control-Allow-Origin')).toBeNull();
+	});
+
+	it("registers from a listed page with the proof for the app's domain, and refuses one for the page's own origin", async () => {
+		const api = withPages([PACKAGED]);
+		const from = async (identity: AppIdentity) => {
+			const init = await signedPost(identity, {
+				serverOrigin: SERVER_ORIGIN,
+				path: '/subscriptions',
+				fields: {kind: 'new-post'},
+			});
+			return api.request(`${SERVER_ORIGIN}/subscriptions`, {
+				...init,
+				headers: {...(init.headers as Record<string, string>), Origin: PACKAGED},
+			});
+		};
+		const accepted = await from(alice);
+		expect(accepted.status).toBe(200);
+		expect(accepted.headers.get('Access-Control-Allow-Origin')).toBe(PACKAGED);
+		expect(await registry.list(alice.address)).toHaveLength(1);
+
+		// a wallet that authorized a key set for the loopback origin itself proves nothing for this app
+		const loopback = await appIdentity(PACKAGED);
+		const refused = await from(loopback);
+		expect(refused.status).toBe(401);
+		expect(refused.headers.get('Access-Control-Allow-Origin')).toBe(PACKAGED);
+		expect(await refused.json()).toMatchObject({error: 'invalid-proof'});
+		expect(await registry.list(loopback.address)).toEqual([]);
+	});
+
+	it('refuses, when built, an entry that is not an origin exactly as a browser sends it', () => {
+		for (const entry of [
+			'*',
+			'127.0.0.1:43117',
+			'http://127.0.0.1:*',
+			'https://*.game.test',
+			'http://127.0.0.1:43117/',
+			'http://127.0.0.1:43117/index.html',
+			'http://127.0.0.1:80',
+			'HTTPS://Beta.Game.Test',
+			'capacitor://localhost',
+			'null',
+			'',
+		]) {
+			expect(() => withPages([entry]), entry).toThrow(/pageOrigins/);
+		}
+		// one string is not a list of its characters
+		expect(() => withPages(PACKAGED as unknown as string[])).toThrow(/pageOrigins/);
+	});
+
+	it('answers a verifier of your own that lists pages, with or without an app origin', async () => {
+		const only = createRegistrationAPI({registry, verifier: {...testVerifier, pageOrigins: [PACKAGED]}});
+		expect((await preflight('/subscriptions', PACKAGED, only)).headers.get('Access-Control-Allow-Origin')).toBe(
+			PACKAGED,
+		);
+		expect((await preflight('/subscriptions', APP_ORIGIN, only)).headers.get('Access-Control-Allow-Origin')).toBeNull();
+	});
+});

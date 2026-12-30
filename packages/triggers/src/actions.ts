@@ -33,6 +33,14 @@ export const DEFAULT_REWARD_POLICY: DeliveryPolicy = {maxAttempts: 30, backoff: 
 /** What a push-rendering trigger renders: push-notification-server's declarative push, and its delivery hints. */
 export type PushPayload = {message: unknown; topic?: string; urgency?: 'very-low' | 'low' | 'normal' | 'high'};
 
+/** The longest `ttl` push-notification-server takes, in seconds (four weeks); it refuses a longer one. */
+const MAX_PUSH_TTL_SECONDS = 28 * 24 * 60 * 60;
+
+/** What is left of a push's life as the server's `ttl`: whole seconds, rounded down, so it is never kept longer than that. */
+function pushTtlOf(remainingMs: number): number {
+	return Math.min(MAX_PUSH_TTL_SECONDS, Math.max(0, Math.floor(remainingMs / 1000)));
+}
+
 function retryAfterOf(response: Response): number | undefined {
 	const header = response.headers.get('retry-after');
 	if (header === null) return undefined;
@@ -83,8 +91,12 @@ async function post(
 /**
  * A Web Push through push-notification-server's `POST <url>/push` (`url` is its
  * API base, `https://<host>/api`), authenticated by a token scoped to one domain
- * (S1-1), deduplicated by the key per subscription (S1-4). The trigger service holds no push endpoint and no key: identity is
- * `(address, domain)` (etherfold ADR-0009).
+ * (S1-1), deduplicated by the key per subscription (S1-4), and kept for a device
+ * that cannot be reached for what is left of the push's life here (`ttl`), not
+ * for the server's day: a push this service would expire unsent is not one to
+ * show later either. A server older than 0.6.0 ignores the `ttl`. The trigger
+ * service holds no push endpoint and no key: identity is `(address, domain)`
+ * (etherfold ADR-0009).
  */
 export function pushAction(options: {
 	url: string;
@@ -97,7 +109,7 @@ export function pushAction(options: {
 	const doFetch = options.fetch ?? fetch;
 	return {
 		policy: options.policy ?? DEFAULT_PUSH_POLICY,
-		async deliver(delivery: DeliveryRecord, {signal}: {signal?: AbortSignal} = {}) {
+		async deliver(delivery: DeliveryRecord, {signal, remainingMs}: {signal?: AbortSignal; remainingMs?: number} = {}) {
 			const payload = delivery.payload as PushPayload;
 			const answered = await post(
 				doFetch,
@@ -110,6 +122,7 @@ export function pushAction(options: {
 					message: payload.message,
 					...(payload.topic === undefined ? {} : {topic: payload.topic}),
 					...(payload.urgency === undefined ? {} : {urgency: payload.urgency}),
+					...(remainingMs === undefined ? {} : {ttl: pushTtlOf(remainingMs)}),
 				},
 				signal,
 			);

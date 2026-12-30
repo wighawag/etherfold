@@ -15,7 +15,7 @@ export const PUSH_ORIGIN = 'https://push.test';
 /** What `pushAction` is configured with: the server's API base. */
 export const PUSH_API = `${PUSH_ORIGIN}/api`;
 
-export type SentPush = {endpoint: string; payload: unknown; topic?: string; urgency?: string};
+export type SentPush = {endpoint: string; payload: unknown; topic?: string; urgency?: string; ttl: number};
 
 export type PushServer = {
 	fetch: typeof fetch;
@@ -50,6 +50,7 @@ export async function startPushServer(tokens: Record<string, string>): Promise<P
 				sent.push({
 					endpoint: subscription.endpoint,
 					payload: JSON.parse(payload) as unknown,
+					ttl: options.ttl,
 					...(options.topic === undefined ? {} : {topic: options.topic}),
 					...(options.urgency === undefined ? {} : {urgency: options.urgency}),
 				});
