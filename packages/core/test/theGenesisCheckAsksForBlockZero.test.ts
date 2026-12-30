@@ -201,6 +201,16 @@ describe('a node that refuses block 0 as history it does not serve', () => {
 		expect(error.message).toMatch(/skipGenesisCheck/);
 	});
 
+	it('is not read off the URL a provider quotes, which may name an archive and carry its token', async () => {
+		const {provider} = aNode({
+			earliest: {hash: GENESIS_HASH},
+			zero: () => {
+				throw new Error('Failed To Fetch (status = 429) at https://archive.example/rpc?token=abc (method: x)');
+			},
+		});
+		await expect(anIndexer(provider).load()).rejects.toBeInstanceOf(GenesisCheckUnavailableError);
+	});
+
 	it('is still worth waiting out where the archive is only having a bad day', async () => {
 		const {provider} = aNode({
 			earliest: {hash: GENESIS_HASH},
