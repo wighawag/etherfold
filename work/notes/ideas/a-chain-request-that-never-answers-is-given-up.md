@@ -17,7 +17,7 @@ The trigger service has the rule already: every call it makes outside is bounded
 
 ## Proposal
 
-**One wrapper around the provider, in core, where `declaredMethodsOnly` already wraps it** (three places: `LogFetcher`, `IndexerGeneration.reinit` and `updateIndexer`, which each have to pass the limit, since a provider already wrapped is handed back as it is). A request that has not answered after `requestTimeoutMs` rejects with a `ChainRequestTimeoutError` (`retryable: true`, naming the method and the time). Most of what comes after exists: the loops wait and ask again, and a browser host says so once it has `HostProgress.retrying` (pull request 306). For `eth_getLogs` that is late, see below.
+**One wrapper around the provider, in core, where `declaredMethodsOnly` already wraps it** (four places: `LogFetcher`, `IndexerGeneration.reinit` and `updateIndexer`, and the stream capture, `stream/capture.ts`, which each have to pass the limit, since a provider already wrapped is handed back as it is). A request that has not answered after `requestTimeoutMs` rejects with a `ChainRequestTimeoutError` (`retryable: true`, naming the method and the time). Most of what comes after exists: the loops wait and ask again, and a browser host says so once it has `HostProgress.retrying` (pull request 306). For `eth_getLogs` that is late, see below.
 
 - **On by default, and long**: 60 s, say. It is there to end a wait that has no end, not to judge a slow node. A provider's own shorter limit still comes first.
 - **The late answer is dropped.** These requests only read, so asking twice is safe. EIP-1193 has no way to cancel one, so the first goes on in the background, and requests pile up slowly on a node that hangs on everything.
