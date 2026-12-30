@@ -1,8 +1,8 @@
 import type {Abi} from 'abitype';
 import {describe, expect, it} from 'vitest';
-import {IndexerGeneration} from '../src/indexer.js';
+import {IndexerGeneration, type LoadingState} from '../src/indexer.js';
 import {createAction} from '../src/internal/utils/promises.js';
-import type {EventProcessor, IndexingSource, LoadingState} from '../src/types.js';
+import type {EventProcessor, IndexingSource} from '../src/types.js';
 import {identityOf} from './utils/processorIdentity.js';
 
 // ---------------------------------------------------------------------------
