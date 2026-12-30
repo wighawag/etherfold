@@ -1,5 +1,19 @@
 # @etherfold/platform-nodejs-triggers
 
+## 0.4.0
+
+### Minor Changes
+
+- 5e1b7e3: An app's pages may have further origins than its website's: `pageOrigins` on `delegatedIdentityVerifier` (and on `RegistrationVerifier`) lists them, and that app's registration routes answer CORS for each beside its domain's. It is for a packaged app, whose page is at `http://127.0.0.1:<its fixed port>`. Each is named exactly as a browser sends it; anything else (a wildcard, a path, a trailing slash, a default port) is refused at start. The proof does not change: it must still be for the app's `domain`. Without `pageOrigins`, nothing changes.
+- 5e1b7e3: - `pushAction` sends a `ttl` with each push: what is left of the delivery's life (an hour from the match by default), in whole seconds. push-notification-server keeps a message for a device it cannot reach for a day since its 0.6.0, so a phone switched on in the evening was shown the whole day's notifications, which this service itself calls worthless after an hour. A delivery that never expires sends none, and an older server ignores it. An action adapter of your own is given the same as `remainingMs`, beside `signal`.
+  - A retry waits the LONGER of the target's `Retry-After` and the policy's own backoff. `Retry-After` alone used to decide, so a target asking for 0 or 1 second was tried again at once, and its attempts were spent in seconds.
+
+### Patch Changes
+
+- Updated dependencies [5e1b7e3]
+- Updated dependencies [5e1b7e3]
+  - @etherfold/triggers@0.6.0
+
 ## 0.3.1
 
 ### Patch Changes

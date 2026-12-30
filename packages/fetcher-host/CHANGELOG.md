@@ -1,5 +1,12 @@
 # @etherfold/fetcher-host
 
+## 0.3.3
+
+### Patch Changes
+
+- Updated dependencies [266ba78]
+  - @etherfold/core@0.13.2
+
 ## 0.3.2
 
 ### Patch Changes

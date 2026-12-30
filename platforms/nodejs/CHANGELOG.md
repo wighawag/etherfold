@@ -1,5 +1,11 @@
 # @etherfold/platform-nodejs
 
+## 0.3.7
+
+### Patch Changes
+
+- @etherfold/server@0.5.6
+
 ## 0.3.6
 
 ### Patch Changes
