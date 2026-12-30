@@ -1,5 +1,14 @@
 # @etherfold/server
 
+## 0.5.6
+
+### Patch Changes
+
+- Updated dependencies [266ba78]
+  - @etherfold/core@0.13.2
+  - @etherfold/graphql@0.2.6
+  - @etherfold/processor-entities@0.6.2
+
 ## 0.5.5
 
 ### Patch Changes

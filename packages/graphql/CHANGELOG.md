@@ -1,5 +1,12 @@
 # @etherfold/graphql
 
+## 0.2.6
+
+### Patch Changes
+
+- Updated dependencies [266ba78]
+  - @etherfold/browser@0.16.0
+
 ## 0.2.5
 
 ### Patch Changes

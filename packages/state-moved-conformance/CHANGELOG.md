@@ -1,5 +1,12 @@
 # @etherfold/state-moved-conformance
 
+## 0.4.5
+
+### Patch Changes
+
+- Updated dependencies [266ba78]
+  - @etherfold/core@0.13.2
+
 ## 0.4.4
 
 ### Patch Changes
