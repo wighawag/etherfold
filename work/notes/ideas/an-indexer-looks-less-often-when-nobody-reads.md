@@ -38,7 +38,7 @@ A look costs three requests, new block or not: `eth_blockNumber`, `eth_getLogs` 
 | 60 s, as etherplay's apps are set | 1,440 | 4,320 | 3.0M | 4.5% |
 | 10 min, idle | 144 | 432 | 0.3M | 0.5% |
 
-Three things follow. **One app left at the default takes two thirds of the plan**, so setting `POLL_INTERVAL_MS` is worth more than anything below. **Against an app already at 60 s, the gain is 2.7M CU a month per idle app, but an app that IS read costs four times more at a 15 s minimum than now**: with 60 s as the minimum it can only save. And **the trigger service is the larger spender of an app that has one**: its gate asks the node every round, 5 s by default (`intervalMs`), 17,280 requests a day, which is 5.2M CU a month with a `depth` (`eth_blockNumber`) and 10.4M without (`eth_getBlockByNumber`, 20 CU). A slower indexer does not touch that.
+Three things follow. **One app left at the default takes two thirds of the plan**, so setting `POLL_INTERVAL_MS` is worth more than anything below. **Against an app already at 60 s, the gain is 2.7M CU a month per idle app, but an app that IS read costs four times more at a 15 s minimum than now**: with 60 s as the minimum it can only save. And **the trigger service is the larger spender of an app at 60 s that has one**: its gate asks the node every round, 5 s by default (`intervalMs`), 17,280 requests a day, which is 5.2M CU a month with a `depth` (`eth_blockNumber`) and 10.4M without (`eth_getBlockByNumber`, 20 CU). A slower indexer does not touch that.
 
 ## What to know before building it
 
