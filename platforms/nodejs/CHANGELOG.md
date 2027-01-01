@@ -1,5 +1,12 @@
 # @etherfold/platform-nodejs
 
+## 0.3.8
+
+### Patch Changes
+
+- Updated dependencies [1eea845]
+  - @etherfold/server@0.5.7
+
 ## 0.3.7
 
 ### Patch Changes

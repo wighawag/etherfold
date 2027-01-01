@@ -1,5 +1,12 @@
 # ethereum-indexer-utils
 
+## 0.8.9
+
+### Patch Changes
+
+- Updated dependencies [1eea845]
+  - @etherfold/core@0.13.3
+
 ## 0.8.8
 
 ### Patch Changes

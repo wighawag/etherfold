@@ -1,5 +1,12 @@
 # @etherfold/processor-entities
 
+## 0.6.3
+
+### Patch Changes
+
+- Updated dependencies [1eea845]
+  - @etherfold/core@0.13.3
+
 ## 0.6.2
 
 ### Patch Changes
