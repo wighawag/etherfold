@@ -210,8 +210,9 @@ export type DeliveryBatch<ABI extends Abi> = {
  *    through X while listing blocks above X as folded -- and resuming from that
  *    skips exactly the blocks in between, permanently and without a word. A
  *    retraction-only batch has folded nothing above the fork, so it reports the
- *    fork point: that IS a move backwards, and it is correct, because the state
- *    really is back there until the replacements land.
+ *    fork point, or the block below the first one still to apply where that is
+ *    lower: that IS a move backwards, and it is correct, because the state really is
+ *    back there until the replacements land.
  */
 export function batchStreamForDelivery<ABI extends Abi>(
 	eventStream: LogEvent<ABI>[],
@@ -242,7 +243,9 @@ export function batchStreamForDelivery<ABI extends Abi>(
 		const foldedThrough =
 			applied.length > 0
 				? (applied[applied.length - 1] as LogEvent<ABI>).blockNumber
-				: Math.max(0, Math.min(...list.map((event) => event.blockNumber)) - 1);
+				: // ...and below the next block to apply, which can sit BENEATH the fork: this
+					// batch has not folded it, and a cursor past it would never read it again
+					Math.max(0, Math.min(...[...list, ...(eventsInGroups[0]?.events ?? [])].map((event) => event.blockNumber)) - 1);
 		batches.push({
 			events: list,
 			lastSync: isFinalBatch ? newLastSync : cursorSyncedThrough(newLastSync, foldedThrough),
@@ -783,7 +786,9 @@ export function assertLogsCarryTimestamps<ABI extends Abi>(logs: readonly LogEve
  * ## What is truncated, and what deliberately is not
  *
  * - `lastToBlock` becomes `blockNumber`, which is the point: it is what
- *   `getFromBlock` resumes from.
+ *   `getFromBlock` resumes from. Never HIGHER than it was: a cursor whose last range
+ *   was cut short stands below blocks it still holds from the range before, and those
+ *   have not been read again under this tip, so applying one does not settle it.
  * - `unconfirmedBlocks` is cut to the ones at or below it. They are ascending, so
  *   this is a prefix, and it has to be one.
  * - `latestBlock` is NOT truncated. It is the chain tip that was observed, not
@@ -804,7 +809,7 @@ export function cursorSyncedThrough<ABI extends Abi>(lastSync: LastSync<ABI>, bl
 		context: lastSync.context,
 		lastFromBlock: lastSync.lastFromBlock,
 		latestBlock: lastSync.latestBlock,
-		lastToBlock: blockNumber,
+		lastToBlock: Math.min(blockNumber, lastSync.lastToBlock),
 		unconfirmedBlocks: lastSync.unconfirmedBlocks.filter((block) => block.number <= blockNumber),
 	};
 }
