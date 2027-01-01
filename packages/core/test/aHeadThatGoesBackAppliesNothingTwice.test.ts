@@ -31,7 +31,13 @@ type Cursor = LastSync<Abi>;
 type Event = LogEvent<Abi>;
 type Block = {number: number; hash: string; logs: boolean};
 
-const fresh = (): Cursor => ({context: CONTEXT, latestBlock: 0, lastFromBlock: 0, lastToBlock: 0, unconfirmedBlocks: []});
+const fresh = (): Cursor => ({
+	context: CONTEXT,
+	latestBlock: 0,
+	lastFromBlock: 0,
+	lastToBlock: 0,
+	unconfirmedBlocks: [],
+});
 
 /** What a store enforces: a block goes above the tip, or a retraction took the tip back first. */
 function strictStore() {
@@ -77,12 +83,17 @@ function cycle(
 	const from = getFromBlock(cursor, startBlock, FINALITY);
 	const to = Math.min(options.to ?? head, head);
 	if (from > to) return {cursor, stream: [], from};
-	const {eventStream, newLastSync} = generateStreamToAppend(cursor, startBlock, logsOf(chain, from, Math.min(to, options.logsSeenTo ?? to)), {
-		newLatestBlock: head,
-		newLastFromBlock: from,
-		newLastToBlock: to,
-		finality: FINALITY,
-	});
+	const {eventStream, newLastSync} = generateStreamToAppend(
+		cursor,
+		startBlock,
+		logsOf(chain, from, Math.min(to, options.logsSeenTo ?? to)),
+		{
+			newLatestBlock: head,
+			newLastFromBlock: from,
+			newLastToBlock: to,
+			finality: FINALITY,
+		},
+	);
 	return {cursor: newLastSync, stream: eventStream, from};
 }
 
@@ -223,7 +234,10 @@ function random(seed: number) {
 		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
 		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 	};
-	return {chance: (p: number) => next() < p, int: (min: number, max: number) => min + Math.floor(next() * (max - min + 1))};
+	return {
+		chance: (p: number) => next() < p,
+		int: (min: number, max: number) => min + Math.floor(next() * (max - min + 1)),
+	};
 }
 
 /**
@@ -239,7 +253,11 @@ function walk(seed: number, {logsInEvery}: {logsInEvery: number}) {
 	const {chance, int} = random(seed);
 	const startBlock = int(0, 20);
 	let salt = 0;
-	const mine = (number: number): Block => ({number, hash: `0x${(++salt).toString(16)}f${number}`, logs: chance(logsInEvery)});
+	const mine = (number: number): Block => ({
+		number,
+		hash: `0x${(++salt).toString(16)}f${number}`,
+		logs: chance(logsInEvery),
+	});
 	let chain: Block[] = [];
 	for (let i = 0; i <= startBlock + 5; i++) chain.push(mine(i));
 

@@ -245,7 +245,10 @@ export function batchStreamForDelivery<ABI extends Abi>(
 				? (applied[applied.length - 1] as LogEvent<ABI>).blockNumber
 				: // ...and below the next block to apply, which can sit BENEATH the fork: this
 					// batch has not folded it, and a cursor past it would never read it again
-					Math.max(0, Math.min(...[...list, ...(eventsInGroups[0]?.events ?? [])].map((event) => event.blockNumber)) - 1);
+					Math.max(
+						0,
+						Math.min(...[...list, ...(eventsInGroups[0]?.events ?? [])].map((event) => event.blockNumber)) - 1,
+					);
 		batches.push({
 			events: list,
 			lastSync: isFinalBatch ? newLastSync : cursorSyncedThrough(newLastSync, foldedThrough),
