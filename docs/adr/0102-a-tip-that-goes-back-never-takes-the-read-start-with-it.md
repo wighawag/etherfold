@@ -22,6 +22,8 @@ This amends ADR-0042, under which a fold that held nothing was delivered every b
 
 Two reads follow from it. A chunk that the budget did not cut has no upper bound, because a chain that got shorter takes the stream's claim down and leaves the retractions of what stood higher above it. And a bounded rebuild asks the difference whether the stream has moved, not the claim's numbers, which a block replaced at the head leaves as they were.
 
+A delta handed to a fold as it is appended is the difference from where the stream stood, so a fold takes it only if it stands there: the same numbers and the same held blocks. It used to be asked whether the two resume at the same block, which inside the finality window is also true of a fold that a budget cut short, and the blocks it was missing were then never read.
+
 ## D4: a narrowed cursor never claims more than the one it was cut from
 
 A batch that only retracts reports the block below the fork, or below the next block to apply where that is lower. `cursorSyncedThrough` never raises `lastToBlock`: a range cut short leaves it under blocks the fold holds from the range before, and applying one of those does not settle it.

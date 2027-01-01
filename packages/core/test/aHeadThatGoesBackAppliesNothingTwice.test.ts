@@ -1,16 +1,20 @@
 import type {Abi} from 'abitype';
 import {describe, expect, it} from 'vitest';
+import {GenerationRebuild} from '../src/generation/rebuild.js';
 import {
 	batchStreamForDelivery,
 	cursorSyncedThrough,
 	generateStreamFromReplay,
 	generateStreamToAppend,
 	getFromBlock,
+	resolveStreamConfig,
 	windowOfStoredStream,
+	wireContextOf,
 } from '../src/internal/engine/utils.js';
+import {StreamWriter} from '../src/stream/writer.js';
 import type {LastSync, LogEvent} from '../src/types.js';
 import {checkTxInclusion} from '../src/utils/txInclusion.js';
-import {makeLog} from './utils/streamCacheWorld.js';
+import {ADDRESS, makeLog} from './utils/streamCacheWorld.js';
 
 /**
  * ONE ADDRESS, SEVERAL NODES: THE HEAD GOES BACK AND NOTHING IS APPLIED TWICE.
@@ -386,6 +390,160 @@ function walk(seed: number, {logsInEvery}: {logsInEvery: number}) {
 	expect(followerStore.blocks).toEqual(truth(chain.length - 1));
 	expect([cursor.lastToBlock, cursor.latestBlock]).toEqual([chain.length - 1, chain.length - 1]);
 }
+
+/**
+ * THE SPLIT SHAPE over one stream held in memory: the writer that appends what it
+ * fetched, and a fold handed each delta or reading the rows back in chunks. The
+ * port below answers as `storedEmissionReplaySource` does over SQL.
+ */
+function splitDeployment(startBlock: number) {
+	const source = {chainId: '1', contracts: [{abi: [] as unknown as Abi, address: ADDRESS, startBlock}]} as never;
+	const rows: Event[] = [];
+	let claim: {latestBlock: number; lastFromBlock: number; lastToBlock: number} | undefined;
+	const store = strictStore();
+	let saved: {lastSync: Cursor; state: undefined} | undefined;
+	const rebuild = new GenerationRebuild<Abi, unknown>(
+		{
+			load: async () => saved,
+			process: async (stream: Event[], lastSync: Cursor) => {
+				store.apply(stream);
+				saved = {lastSync: JSON.parse(JSON.stringify(lastSync)), state: undefined};
+			},
+		} as never,
+		source,
+		{
+			stream: 'the-stream',
+			streamConfig: resolveStreamConfig({finality: FINALITY}),
+			processorIdentity: 'sha256:fold',
+			replay: {
+				async readChunk({fromBlock, foldedThrough, maxEmissions}) {
+					if (!claim) return {status: 'absent'};
+					const probe = rows.map((event) => event.blockNumber).filter((number) => number >= fromBlock);
+					probe.sort((a, b) => a - b);
+					const cut = probe.length > maxEmissions ? probe[maxEmissions] - 1 : claim.lastToBlock;
+					const lastToBlock = Math.min(claim.lastToBlock, Math.max(cut, foldedThrough + 1, fromBlock));
+					const truncated = lastToBlock < claim.lastToBlock;
+					return {
+						status: 'chunk',
+						eventStream: rows.filter(
+							(event) => event.blockNumber >= fromBlock && (!truncated || event.blockNumber <= lastToBlock),
+						),
+						lastFromBlock: fromBlock,
+						lastToBlock,
+						latestBlock: claim.latestBlock,
+						truncated,
+						highWater: rows.length,
+					};
+				},
+			},
+		},
+	);
+	let taken = true;
+	const writer = new StreamWriter<Abi>(source, {
+		stream: {finality: FINALITY},
+		cursor: {readStreamCursor: async () => claim && ({...claim, tail: rows} as never)},
+		appendEmissions: async ({emissions, coverage}) => {
+			rows.push(...(emissions as unknown as Event[]));
+			claim = coverage;
+		},
+		deliver: async (delta) => {
+			if (taken) await rebuild.follow(delta);
+		},
+	});
+	return {
+		store,
+		rebuild,
+		get cursor() {
+			return saved?.lastSync;
+		},
+		/** One fetch cycle; `reachesTheFold: false` is a process killed between the append and the fold. */
+		async fetch(chain: readonly Block[], head: number, options: {to?: number; reachesTheFold?: boolean} = {}) {
+			const fromBlock = await writer.expectedFromBlock();
+			const toBlock = Math.min(options.to ?? head, head);
+			if (fromBlock > toBlock) return;
+			taken = options.reachesTheFold ?? true;
+			await writer.receive({
+				context: wireContextOf(source, resolveStreamConfig({finality: FINALITY})),
+				fromBlock,
+				toBlock,
+				latestBlock: head,
+				logs: logsOf(chain, fromBlock, toBlock),
+			} as never);
+		},
+	};
+}
+
+const marksOf = (chain: readonly Block[], from: number) =>
+	chain.filter((block) => block.logs && block.number >= from).map((block) => `${block.number}:${block.hash}`);
+
+describe('a fold over a stream another process writes', () => {
+	it('does not take a delta that begins where it resumes but not where it stands', async () => {
+		const chain = straightChain(251);
+		const split = splitDeployment(200);
+		await split.fetch(chain, 243, {reachesTheFold: false});
+		await split.fetch(chain, 244, {reachesTheFold: false});
+		// cut by its budget inside the finality window: both now resume at 232
+		await split.rebuild.more({maxEmissions: 32});
+		expect([split.cursor?.lastToBlock, split.cursor?.latestBlock]).toEqual([231, 244]);
+		await split.fetch(chain, 250);
+		await split.rebuild.more();
+		expect(split.store.blocks).toEqual(marksOf(chain, 200));
+	});
+
+	it('takes back what a shorter chain lost, and what was replaced at the head, when it reads the rows', async () => {
+		const chain = straightChain(245);
+		const split = splitDeployment(200);
+		await split.fetch(chain, 244);
+		const shorter = [...chain.slice(0, 240), {number: 240, hash: '0xb240', logs: true}];
+		await split.fetch(shorter, 240, {reachesTheFold: false});
+		await split.rebuild.more();
+		expect(split.store.blocks).toEqual(marksOf(shorter, 200));
+		// the same height again, so the stream's claim does not move
+		const replaced = [...chain.slice(0, 240), {number: 240, hash: '0xc240', logs: true}];
+		await split.fetch(replaced, 240, {reachesTheFold: false});
+		await split.rebuild.more();
+		expect(split.store.blocks).toEqual(marksOf(replaced, 200));
+	});
+
+	it('ends where the chain does over random heads, budgets and lost deltas', async () => {
+		for (let seed = 1; seed <= 300; seed++) {
+			const {chance, int} = random(seed);
+			let salt = 0;
+			const mine = (number: number): Block => ({
+				number,
+				hash: `0x${(++salt).toString(16)}f${number}`,
+				logs: chance(0.7),
+			});
+			let chain = Array.from({length: 20}, (_, number) => mine(number));
+			const split = splitDeployment(5);
+			let highest = 0;
+			try {
+				for (let step = 0; step < 60; step++) {
+					for (let i = chance(0.1) ? int(10, 30) : int(0, 2); i > 0; i--) chain.push(mine(chain.length));
+					if (chance(0.2)) {
+						const fork = int(Math.min(Math.max(highest - FINALITY, 5), chain.length - 1) + 1, chain.length);
+						const blocks = int(0, chain.length - fork + 1);
+						chain = chain.slice(0, fork);
+						for (let i = 0; i < blocks; i++) chain.push(mine(chain.length));
+					}
+					const tip = chain.length - 1;
+					const head = chance(0.4) ? tip - int(1, 3) : tip;
+					const to = chance(0.1) ? head - int(0, 8) : head;
+					highest = Math.max(highest, head);
+					await split.fetch(chain, head, {to, reachesTheFold: chance(0.6)});
+					if (chance(0.4)) await split.rebuild.more({maxEmissions: int(1, 30)});
+				}
+				while (chain.length <= highest + 1) chain.push(mine(chain.length));
+				await split.fetch(chain, chain.length - 1);
+				await split.fetch(chain, chain.length - 1);
+				for (let i = 0; i < 400 && !(await split.rebuild.more()).complete; i++);
+				expect(split.store.blocks).toEqual(marksOf(chain, 5));
+			} catch (error) {
+				throw new Error(`seed ${seed}: ${(error as Error).message}`, {cause: error});
+			}
+		}
+	});
+});
 
 describe('a random walk of heads applies each block exactly once', () => {
 	for (const logsInEvery of [1, 0.5, 0.15]) {

@@ -1,5 +1,6 @@
 import type {Abi} from 'abitype';
 import type {EIP1193CoreProvider} from 'eip-1193';
+import type {StreamPosition} from '../stream/writer.js';
 import {logs} from 'named-logs';
 
 import {LogEventFetcher} from '../internal/decoding/LogEventFetcher.js';
@@ -9,6 +10,7 @@ import {
 	defaultFromBlockOf,
 	generateStreamFromReplay,
 	getFromBlock,
+	windowFloorOf,
 	stateMatches,
 	wireContextOf,
 } from '../internal/engine/utils.js';
@@ -131,7 +133,13 @@ export type ReplayChunkQuery = {
  * a replay may honour them in.
  */
 export type ReplayChunk<ABI extends Abi> = {
-	/** The emissions of `[lastFromBlock, lastToBlock]`, `seq`-ordered, verdicts included. */
+	/**
+	 * The emissions of `[lastFromBlock, lastToBlock]`, `seq`-ordered, verdicts included,
+	 * and, where the chunk is not `truncated`, EVERY emission above `lastToBlock` too: a
+	 * chain that got shorter takes the stream's claim down and leaves the retractions of
+	 * what stood higher above it, and a fold that is not handed them keeps the dead
+	 * blocks (docs/adr/0102).
+	 */
 	readonly eventStream: LogEvent<ABI>[];
 	/** Echoed from the query, so the engine can refuse a slice that does not start where the cursor resumes. */
 	readonly lastFromBlock: number;
@@ -432,6 +440,23 @@ const NEVER_FETCHES = {
 } as unknown as EIP1193CoreProvider;
 
 /**
+ * Whether a fold stands where a stream stood: the same numbers, and the same blocks
+ * in the part of the window both still answer for. The blocks are half of it, since
+ * a fold that missed the delta of a block replaced at the head has every number
+ * right and the wrong block.
+ */
+function standsAt<ABI extends Abi>(fold: LastSync<ABI>, stream: StreamPosition, finality: number): boolean {
+	if (fold.lastToBlock !== stream.lastToBlock || fold.latestBlock !== stream.latestBlock) return false;
+	const from = Math.max(windowFloorOf(fold, finality), windowFloorOf(stream, finality));
+	const heldBy = (position: StreamPosition) =>
+		position.unconfirmedBlocks
+			.filter((block) => block.number >= from)
+			.map((block) => block.hash)
+			.join();
+	return heldBy(fold) === heldBy(stream);
+}
+
+/**
  * THE BOUNDED REBUILD OF ONE GENERATION: the chain-free, chunked counterpart of
  * `IndexerGeneration.followMore`.
  *
@@ -651,13 +676,13 @@ export class GenerationRebuild<ABI extends Abi, ProcessResultType = unknown> {
 	 *
 	 * ## Declining is the ordinary answer and never an error
 	 *
-	 * A fold that is BEHIND the stream cannot apply a delta beginning above where it
-	 * resumes: doing so would leave the blocks between as a HOLE in its own state.
-	 * `generateStreamFromReplay` already refuses exactly that (`UnexpectedFromBlockError`),
-	 * and the refusal is caught HERE and reported as `declined` rather than thrown,
-	 * because it is not a fault: a successor mid-catch-up is behind BY DESIGN, and its
-	 * bounded rebuild is what carries it. A fold that is AHEAD -- a delta it has
-	 * already applied, re-offered -- resumes above it and declines for the same reason.
+	 * A delta is what CHANGED since the stream stood at `from`, so it is this fold's
+	 * only if this fold stands there: the stream's numbers of before the append, and the
+	 * same blocks held (`standsAt`). Where the two resume is not that question, and
+	 * it was the one asked: inside the finality window a fold cut short by its budget
+	 * resumes at the very block the writer does, took the delta, and never read the
+	 * blocks it was missing (docs/adr/0102). A successor in the middle of its catch-up
+	 * is behind BY DESIGN, and its bounded rebuild is what carries it.
 	 *
 	 * Nothing here is a hand-over of the write duty. The append already happened,
 	 * positioned from the stream, before this fold was consulted; what a fold does or
@@ -665,13 +690,13 @@ export class GenerationRebuild<ABI extends Abi, ProcessResultType = unknown> {
 	 */
 	async follow(delta: {
 		eventStream: LogEvent<ABI>[];
+		from: StreamPosition;
 		lastSync: LastSync<ABI>;
 	}): Promise<{applied: boolean; replayed: number}> {
 		const lastSync = await this.checkpoint();
-		const fromBlock = getFromBlock(lastSync, this.defaultFromBlock, this.finality);
-		if (fromBlock !== delta.lastSync.lastFromBlock) {
-			// BEHIND (or ahead of) the range just appended. Said cheaply and without
-			// building a stream: the rebuild reads the rows back and carries this fold.
+		if (!standsAt(lastSync, delta.from, this.finality)) {
+			// Somewhere else than where the append began. Said cheaply and without building a
+			// stream: the rebuild reads the rows back and carries this fold.
 			return {applied: false, replayed: 0};
 		}
 
@@ -693,24 +718,14 @@ export class GenerationRebuild<ABI extends Abi, ProcessResultType = unknown> {
 		// loudly.
 		const replayable = this.decoder.reparse(delta.eventStream) ?? delta.eventStream;
 
-		let eventStream: LogEvent<ABI>[];
-		let newLastSync: LastSync<ABI>;
-		try {
-			({eventStream, newLastSync} = generateStreamFromReplay(lastSync, this.defaultFromBlock, replayable, {
-				newLatestBlock: delta.lastSync.latestBlock,
-				newLastFromBlock: delta.lastSync.lastFromBlock,
-				newLastToBlock: delta.lastSync.lastToBlock,
-				finality: this.finality,
-			}));
-		} catch (err) {
-			// STRUCTURALLY rather than with `instanceof`, for the reason `isRetryable` is
-			// structural: two copies of this package in one dependency tree would otherwise
-			// turn an ordinary decline into a crash inside somebody's fetch cycle.
-			if ((err as {name?: string})?.name === 'UnexpectedFromBlockError') {
-				return {applied: false, replayed: 0};
-			}
-			throw err;
-		}
+		const {eventStream, newLastSync} = generateStreamFromReplay(lastSync, this.defaultFromBlock, replayable, {
+			newLatestBlock: delta.lastSync.latestBlock,
+			// this fold's own, which can be below the writer's at the same position (it got
+			// there by reading the stream from further back) and is then the truth about it
+			newLastFromBlock: getFromBlock(lastSync, this.defaultFromBlock, this.finality),
+			newLastToBlock: delta.lastSync.lastToBlock,
+			finality: this.finality,
+		});
 
 		const batches = batchStreamForDelivery(eventStream, newLastSync, this.feedBatchSize);
 		for (const batch of batches) {
