@@ -441,13 +441,15 @@ const NEVER_FETCHES = {
 
 /**
  * Whether a fold stands where a stream stood: the same numbers, and the same blocks
- * in the part of the window both still answer for. The blocks are half of it, since
+ * in the part of the window the fold answers for. The blocks are half of it, since
  * a fold that missed the delta of a block replaced at the head has every number
  * right and the wrong block.
  */
 function standsAt<ABI extends Abi>(fold: LastSync<ABI>, stream: StreamPosition, finality: number): boolean {
 	if (fold.lastToBlock !== stream.lastToBlock || fold.latestBlock !== stream.latestBlock) return false;
-	const from = Math.max(windowFloorOf(fold, finality), windowFloorOf(stream, finality));
+	// from the FOLD's floor, which can be the lower one: a block it holds under the
+	// stream's floor is one it may have wrong
+	const from = windowFloorOf(fold, finality);
 	const heldBy = (position: StreamPosition) =>
 		position.unconfirmedBlocks
 			.filter((block) => block.number >= from)

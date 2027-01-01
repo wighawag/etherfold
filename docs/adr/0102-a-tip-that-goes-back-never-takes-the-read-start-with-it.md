@@ -6,7 +6,7 @@ A public RPC address is a balancer over several nodes, so the head an indexer re
 
 `getFromBlock` measured the bottom of the unconfirmed window as `latestBlock - finality`. Blocks leave the window under the higher tip and do not return under a lower one, so the next read covered a block the window no longer held, which is indistinguishable from a new one. The bottom is now `windowFloorOf`: `latestBlock - finality`, and never below `lastFromBlock`, where the last read started. It stays under `lastToBlock + 1`, because a cursor narrowed to a lower block (a snapshot's cut) keeps the `lastFromBlock` of the read it came from.
 
-Rejected: never letting `latestBlock` go down. It repairs the reported case but not a cursor already saved with the lower tip, which every later load would meet again, and it leaves a level fold reading as one block behind a tip its node cannot show it: `indexToLatest()`, which runs until `lastToBlock` is `latestBlock`, would ask without a rest. `lastFromBlock` was already on every stored cursor, so the saved ones are repaired by reading them.
+Rejected: never letting `latestBlock` go down. It repairs the reported case but not a cursor already saved with the lower tip, which every later load would meet again, and it leaves a level fold reading as one block behind a tip its node cannot show it: `indexToLatest()`, which runs until `lastToBlock` is `latestBlock`, would ask without a rest. `lastFromBlock` was already on every stored cursor, so a browser's saved ones are repaired by reading them.
 
 A head below what the fold is through, with an answer that contradicts nothing, leaves `lastToBlock` where it was, and records that same block as the tip: the fold is still through the block it was through, and nobody now says there is more. When the answer does take something back, the chain really is shorter, and the lower tip is recorded.
 
@@ -31,6 +31,8 @@ A batch that only retracts reports the block below the fork, or below the next b
 ## What it costs, and who was hit
 
 Nothing on the wire or on disk changes. The single-process engine (a browser) was hit by D1 as reported. A deployment (`run`, `node`) was not, because its stream writer walks its window out of the stored rows, whose bound follows the same lower tip. But a lagging node together with a reorg to a shorter chain left what answers reads stopped or short, by D2 and D3: 23 of 60 random runs of `etherfold run` with restarts and new processors, none after.
+
+One saved position is not repaired: a deployment's fold, stopped by the upgrade in the seconds where its node had answered a lower head twice in a row, with a log of ours in the one block that had left its window. Its `lastFromBlock` had come down as well, so the fold meets that block again, its store refuses it, and it stays where it is. We write no migration for it: a new fold over the stored stream (an upload, or a changed processor) replaces it without asking the node again.
 
 What is left is a flicker. A node that leaves a block out of a range it does not have yet is believed, as an absence always was (ADR-0004), so the block is taken back and comes again with the next answer.
 
