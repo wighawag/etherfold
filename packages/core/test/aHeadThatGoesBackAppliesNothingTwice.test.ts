@@ -148,6 +148,17 @@ describe('a head that goes back by one, with no reorg', () => {
 	});
 });
 
+describe('a node behind, in the middle of a catch-up', () => {
+	it('leaves a cursor that reads as level, so a loop to the tip ends', () => {
+		const chain = straightChain(1010, (number) => number % 50 === 0);
+		let cursor = cycle(fresh(), chain, 1000, {to: 995}).cursor;
+		expect([cursor.lastToBlock, cursor.latestBlock]).toEqual([995, 1000]);
+		cursor = cycle(cursor, chain, 990).cursor;
+		expect([cursor.lastToBlock, cursor.latestBlock]).toEqual([995, 995]);
+		expect(cycle(cursor, chain, 1000).stream.map((event) => event.blockNumber)).toEqual([1000]);
+	});
+});
+
 describe('the chain really is another one, and shorter', () => {
 	it('takes back what was replaced, and reads nothing below what left the window', () => {
 		const chain = straightChain(245);
@@ -211,6 +222,30 @@ describe('a second fold over the stored stream', () => {
 		);
 		expect(eventStream.map((event) => `${event.removed ? '-' : '+'}${event.blockNumber}`)).toEqual(['+143']);
 		expect(newLastSync.unconfirmedBlocks.map((block) => block.number)).toEqual([141, 142, 143]);
+	});
+
+	it('takes back a held block when another one arrives at its height, its own retraction unread', () => {
+		const chain = straightChain(160);
+		const [log140, log141] = [140, 141].map((number) => logsOf(chain, number, number)[0]);
+		const held = (event: Event) => ({number: event.blockNumber, hash: event.blockHash, events: [event]});
+		const follower: Cursor = {
+			context: CONTEXT,
+			latestBlock: 141,
+			lastFromBlock: 129,
+			lastToBlock: 141,
+			unconfirmedBlocks: [held(log140), held(log141)],
+		};
+		const replacement = makeLog(141, '0xb141') as unknown as Event;
+		const {eventStream} = generateStreamFromReplay(follower, 0, [replacement], {
+			newLatestBlock: 141,
+			newLastFromBlock: 129,
+			newLastToBlock: 141,
+			finality: FINALITY,
+		});
+		expect(eventStream.map((event) => `${event.removed ? '-' : '+'}${event.blockHash}`)).toEqual([
+			'-0xa141',
+			'+0xb141',
+		]);
 	});
 });
 

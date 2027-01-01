@@ -1,3 +1,5 @@
+import {generationDigestOf} from '@etherfold/core';
+import {VersionedStateStore} from '@etherfold/state-store-sqlite';
 import {createClient} from '@libsql/client';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -110,22 +112,19 @@ async function standing(db: RemoteSQL): Promise<number[]> {
 	return rows.results.map((row) => Number(row.blockNumber)).sort((a, b) => a - b);
 }
 
-/** How many transfers each generation counted, highest first. */
-async function counts(db: RemoteSQL): Promise<number[]> {
-	const tables = await db
-		.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%counter%'`)
-		.all<{name: string}>();
-	const found: number[] = [];
-	for (const {name} of tables.results) {
-		// the version that stands: the row no later block superseded
-		const rows = await db.prepare(`SELECT max(value) AS value FROM "${name}"`).all<{value: number}>();
-		found.push(Number(rows.results[0]?.value ?? 0));
-	}
-	return found.sort((a, b) => b - a);
+/** How many transfers the generation that answers reads has counted, out of its own tables. */
+async function counted(db: RemoteSQL): Promise<number | undefined> {
+	const slots = await db
+		.prepare(
+			`SELECT canonicalStream AS stream, canonicalProcessor AS processor FROM _generation_slots WHERE indexer = ?1`,
+		)
+		.bind(INDEXER)
+		.all<{stream: string; processor: string}>();
+	const store = new VersionedStateStore(db, [{name: 'counter', id: ['name'], fields: {value: 'integer'}}] as never, {
+		tableNamespace: generationDigestOf(slots.results[0]),
+	});
+	return (await store.getCurrent<{value: number}>('counter', {name: 'transfers'}))?.value;
 }
-
-/** How many transfers the fold counted: the one generation's, or the furthest of several. */
-const counted = async (db: RemoteSQL): Promise<number> => (await counts(db))[0] ?? 0;
 
 const upTo = (head: number) => Array.from({length: head - START_BLOCK + 1}, (_, i) => START_BLOCK + i);
 const T = START_BLOCK + 40;
