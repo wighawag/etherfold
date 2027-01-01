@@ -38,7 +38,6 @@ export function createProcessor() {
 let dir: string;
 beforeAll(async () => {
 	dir = await mkdtemp(join(tmpdir(), 'etherfold-lagging-'));
-	await writeFile(join(dir, 'processor.js'), BUNDLE, 'utf-8');
 });
 afterAll(() => rm(dir, {recursive: true, force: true}));
 
@@ -61,7 +60,9 @@ const logOf = (() => {
 type Answer = {head: number; logsTo?: number; logs?: RawLog[]};
 
 /** Run over `db` until the node has answered every one of `answers`, then stop. */
-async function runThrough(db: RemoteSQL, answers: Answer[]): Promise<void> {
+async function runThrough(db: RemoteSQL, answers: Answer[], version = 'the first'): Promise<void> {
+	// another version is another bundle, and so a successor folded from the stored stream
+	await writeFile(join(dir, 'processor.js'), `// ${version}\n${BUNDLE}`, 'utf-8');
 	const chain = fakeChain();
 	let at = -1;
 	const provider = {
@@ -109,15 +110,22 @@ async function standing(db: RemoteSQL): Promise<number[]> {
 	return rows.results.map((row) => Number(row.blockNumber)).sort((a, b) => a - b);
 }
 
-/** How many transfers the fold counted, read out of whichever generation's table holds it. */
-async function counted(db: RemoteSQL): Promise<number> {
+/** How many transfers each generation counted, highest first. */
+async function counts(db: RemoteSQL): Promise<number[]> {
 	const tables = await db
 		.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%counter%'`)
 		.all<{name: string}>();
-	const name = tables.results[0]?.name;
-	const rows = await db.prepare(`SELECT max(value) AS value FROM "${name}"`).all<{value: number}>();
-	return Number(rows.results[0]?.value ?? 0);
+	const found: number[] = [];
+	for (const {name} of tables.results) {
+		// the version that stands: the row no later block superseded
+		const rows = await db.prepare(`SELECT max(value) AS value FROM "${name}"`).all<{value: number}>();
+		found.push(Number(rows.results[0]?.value ?? 0));
+	}
+	return found.sort((a, b) => b - a);
 }
+
+/** How many transfers the fold counted: the one generation's, or the furthest of several. */
+const counted = async (db: RemoteSQL): Promise<number> => (await counts(db))[0] ?? 0;
 
 const upTo = (head: number) => Array.from({length: head - START_BLOCK + 1}, (_, i) => START_BLOCK + i);
 const T = START_BLOCK + 40;

@@ -176,9 +176,9 @@ describe('a reorg publishes a retraction naming the fork point it withdrew', () 
 		expect(reader.rendering(ABANDONED_ENTITY)).toEqual([`${ABANDONED_ENTITY}@104:0xa104`]);
 	});
 
-	it('does NOT rotate the token for a NON-CANONICAL fold replaying the same retraction', async () => {
-		// A follower re-folds the whole stored stream to catch up, retractions
-		// included, while nothing a reader can see has moved. Publishing there would
+	it('does NOT rotate the token for a NON-CANONICAL fold catching up over the same reorg', async () => {
+		// A follower re-folds the whole stored stream to catch up, a reorg in it,
+		// while nothing a reader can see has moved. Publishing there would
 		// be noise; ROTATING there would be worse -- every reader of the canonical
 		// fold would throw its cache away because a second generation caught up.
 		const canonical = reportingFold('A', entitiesPerBlock);
@@ -196,8 +196,10 @@ describe('a reorg publishes a retraction naming the fork point it withdrew', () 
 		await world.indexer.load();
 		await driveToTip(world.indexer);
 
-		// the follower really did replay the retraction -- otherwise this asserts nothing
-		expect(follower.retractedTo).toContain(103);
+		// the follower really did go through the stream, and had nothing of its own to take
+		// back: the dead branch is not delivered to it (docs/adr/0102)
+		expect(held.lastSync?.lastToBlock).toBe(BRANCH_B_TIP);
+		expect(follower.retractedTo).toEqual([]);
 		expect(world.moved.length).toBe(publishedBefore);
 
 		// and the next thing the CANONICAL fold applies still carries the token the

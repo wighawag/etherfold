@@ -174,7 +174,7 @@ describe('replay() reproduces the live run off the stored stream', () => {
 		]);
 	});
 
-	it('delivers the SAME applies and reverts, in the same order, against a FRESH cursor', async () => {
+	it('delivers what STANDS at the end of the stream, each block once, against a FRESH cursor', async () => {
 		const live = await liveRunThroughAReorg();
 
 		const {processor, batches} = recordingProcessor();
@@ -189,9 +189,9 @@ describe('replay() reproduces the live run off the stored stream', () => {
 			cursor({lastFromBlock: START_BLOCK, lastToBlock: BRANCH_B_TIP, latestBlock: BRANCH_B_TIP}),
 		);
 
-		expect(marks(batches.flat())).toEqual(marks(live.stream));
-		// and the replacement block is applied EXACTLY ONCE
-		expect(marks(batches.flat()).filter((mark) => mark === '0xb104:0')).toHaveLength(1);
+		// the branch that came and went is not applied in order to be taken back: a fold
+		// stopped between the two would keep it (docs/adr/0102)
+		expect(marks(batches.flat())).toEqual(['0xa100:0', '0xa100:1', '0xa102:0', '0xb104:0']);
 	});
 
 	it('leaves the cursor, WINDOW included, where the live run left it', async () => {

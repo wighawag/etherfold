@@ -293,27 +293,25 @@ export function batchStreamForDelivery<ABI extends Abi>(
  * it retracts. The final prune uses `newLastToBlock`, which is the carry-forward
  * rule `generateStreamToAppend` applies to a block it is keeping.
  *
- * ## A REBUILD is walked, a CATCH-UP is a DIFFERENCE
+ * ## What is delivered is a DIFFERENCE, and never the walk itself
  *
- * A replay has two shapes. A REBUILD hands the whole stream to a fold that holds
- * nothing, and it is delivered exactly as the live run concluded it, reverts
- * included (ADR-0042). A CATCH-UP hands a fold that holds state the part of the
- * stream from its resume point, which reaches back over the finality window and so
- * re-offers history it has already been through: blocks it applied, and verdicts it
- * already acted on.
+ * A fold that holds state reads the stream from its resume point, which reaches
+ * back over the finality window and so re-offers history it has been through:
+ * blocks it applied, and verdicts it already acted on. Nothing in the rows says
+ * which. A block applied, taken back and applied again under ONE hash (a node that
+ * left it out of one answer) reads, on the way back through, as a retraction of a
+ * block the fold holds: delivered, it reverted to below it, and everything above
+ * went with it, never to return, since those blocks were still in the window and
+ * were skipped as already applied.
  *
- * Walking that second shape event by event cannot be right, because nothing in the
- * rows says which of them this fold has seen. A block applied, taken back and
- * applied again under ONE hash (a node that left it out of one answer) reads, on
- * the way back through, as a retraction of a block the fold holds: it reverted to
- * below it, and everything above went with it, never to return, since those blocks
- * were still in the window and were skipped as already applied. So the rows are
- * walked only for what STANDS at their end, and what is delivered is the difference
- * with what this fold holds: one retraction from the lowest block that no longer
- * stands (or that a block it never had goes beneath), then every block it does not
- * hold, ascending. A branch that came and went in between contributes nothing. It
- * also makes every cut of a catch-up true on its own: no delivery batch applies a
- * block a later one takes back (docs/adr/0102).
+ * So the rows are walked only for what STANDS at their end, and what is delivered
+ * is the difference with what this fold holds: one retraction from the lowest block
+ * that no longer stands (or that a block it never had goes beneath), then every
+ * block it does not hold, ascending. A branch that came and went in between
+ * contributes nothing, and no delivery batch applies a block a later one takes
+ * back, so a fold stopped between any two goes on from a cursor that is true. A
+ * rebuild is the same thing with nothing held (docs/adr/0102, which amends ADR-0042
+ * on that).
  *
  * A held block is named by its HASH, as on the fetch path: a height names whichever
  * branch won. One the rows do not mention is not judged by them: a chunk can end
@@ -338,30 +336,17 @@ export function generateStreamFromReplay<ABI extends Abi>(
 		throw new UnexpectedFromBlockError(expectedFromBlock, newLastFromBlock);
 	}
 
-	// Keyed by block HASH, and ORDERED by first appearance. A hash names one block;
+	// Keyed by block HASH: a hash names one block,
 	// a height names whichever branch won, which is the thing under dispute here.
 	const held = new Map<string, EventBlock<ABI>>();
 	for (const block of lastSync.unconfirmedBlocks) {
 		held.set(block.hash, block);
 	}
 	const live = new Map(held);
-	const order = [...held.keys()];
-	const isRebuild = lastSync.latestBlock === 0;
-
-	const eventStream: LogEvent<ABI>[] = [];
 	for (const group of groupStreamPerBlock(storedStream)) {
 		if (group.removed) {
-			if (!live.delete(group.hash)) {
-				// nothing to take back: this block was never applied under this cursor, so
-				// telling the processor to revert it would be an instruction about state it
-				// does not hold
-				continue;
-			}
-		} else {
-			if (live.has(group.hash)) {
-				// already applied: a catch-up re-offers the window it reached back over
-				continue;
-			}
+			live.delete(group.hash);
+		} else if (!live.has(group.hash)) {
 			live.set(
 				group.hash,
 				held.get(group.hash) ?? {
@@ -370,27 +355,25 @@ export function generateStreamFromReplay<ABI extends Abi>(
 					events: group.events.map((event) => ({...event})),
 				},
 			);
-			order.push(group.hash);
-		}
-		if (isRebuild) {
-			eventStream.push(...group.events);
 		}
 	}
 
-	if (!isRebuild) {
-		const arrived = [...live.values()].filter((block) => !held.has(block.hash)).sort((a, b) => a.number - b.number);
-		const lowestArrived = arrived.length > 0 ? arrived[0].number : Infinity;
-		const heldAscending = [...held.values()].sort((a, b) => a.number - b.number);
-		// a store only moves forward, so a block that goes BENEATH a held one needs that
-		// one taken back first, exactly as on the fetch path
-		const standing = heldAscending.findIndex((block) => !live.has(block.hash) || block.number > lowestArrived);
-		const takenBack = standing === -1 ? [] : heldAscending.slice(standing);
-		for (const block of takenBack) {
-			eventStream.push(...block.events.map((event) => ({...event, removed: true})));
-		}
-		const applied = [...arrived, ...takenBack.filter((block) => live.has(block.hash))];
-		applied.sort((a, b) => a.number - b.number);
-		for (const block of applied) {
+	const ascending = (a: EventBlock<ABI>, b: EventBlock<ABI>) => a.number - b.number;
+	const standing = [...live.values()].sort(ascending);
+	const lowestArrived = standing.find((block) => !held.has(block.hash))?.number ?? Infinity;
+	const heldAscending = [...held.values()].sort(ascending);
+	// a store only moves forward, so a block that goes BENEATH a held one needs that
+	// one taken back first, exactly as on the fetch path
+	const fork = heldAscending.findIndex((block) => !live.has(block.hash) || block.number >= lowestArrived);
+	const takenBack = new Set(fork === -1 ? [] : heldAscending.slice(fork));
+
+	const eventStream: LogEvent<ABI>[] = [];
+	for (const block of takenBack) {
+		eventStream.push(...block.events.map((event) => ({...event, removed: true})));
+	}
+	for (const block of standing) {
+		const before = held.get(block.hash);
+		if (before === undefined || takenBack.has(before)) {
 			eventStream.push(...block.events.map((event) => ({...event})));
 		}
 	}
@@ -399,27 +382,10 @@ export function generateStreamFromReplay<ABI extends Abi>(
 	// stream records no per-batch chain tip, and keeping every live block in hand
 	// until the end is what guarantees a retraction always finds the block it
 	// retracts. `newLastToBlock` is the bound `generateStreamToAppend` carries a
-	// block forward on, which is what a replayed block is.
-	const newUnconfirmedBlocks: EventBlock<ABI>[] = [];
-	const kept = new Set<string>();
-	for (const hash of order) {
-		const block = live.get(hash);
-		if (!block || kept.has(hash)) {
-			// retracted on the way through, or already taken: a hash that was applied,
-			// retracted and applied again appears in `order` twice
-			continue;
-		}
-		kept.add(hash);
-		if (newLastToBlock - block.number <= finality) {
-			newUnconfirmedBlocks.push(block);
-		}
-	}
-	// ASCENDING, which is what the next fetch reads it as: `generateStreamToAppend`
-	// walks this list in order and stops at the first block the incoming range
-	// contradicts, so a window out of block order would conclude the wrong fork
-	// point. First-appearance order is already ascending for every stream a fetch
-	// path writes; the sort says so rather than assuming it.
-	newUnconfirmedBlocks.sort((a, b) => a.number - b.number);
+	// block forward on, which is what a replayed block is. ASCENDING, which is what
+	// the next fetch reads it as: its reorg walk stops at the first block the incoming
+	// range contradicts, so a window out of block order would conclude the wrong fork.
+	const newUnconfirmedBlocks = standing.filter((block) => newLastToBlock - block.number <= finality);
 
 	return {
 		eventStream,
@@ -568,10 +534,9 @@ export function generateStreamToAppend<ABI extends Abi>(
 		if (standing !== -1) {
 			const held = lastUnconfirmedBlocks[standing];
 			reorgBlock = held;
-			// above the range its branch is gone, which is proof. Inside it the block came
-			// back as itself, so what is wrong is an EARLIER answer, and that is counted
-			// with the other answers that were short.
-			reorgCause ??= held.number > newLastToBlock ? 'contradiction' : 'absence';
+			// an INFERENCE, since nothing came back different at this block's own height: its
+			// branch may be gone, or an earlier answer may have left the lower block out
+			reorgCause ??= 'absence';
 			reorgedBlockIndex = standing;
 			arrivedBeneath = firstNew;
 		}
@@ -673,9 +638,11 @@ export function generateStreamToAppend<ABI extends Abi>(
 	// answer that contradicts nothing it holds. The fold is still through the block it
 	// was through, so the cursor says that and not how far this node happens to see:
 	// `lastToBlock` lowered would report blocks the state holds as not reached yet
-	// (`checkTxInclusion`), and `latestBlock` lowered alone, or kept alone, would make
-	// a level fold read as one with work left. A chain that really is shorter is the
-	// other branch: it takes something back, and then the lower tip is the truth.
+	// (`checkTxInclusion`). The tip is that block too: higher, and a loop that runs
+	// until the two are equal would ask without a rest for blocks this node does not
+	// have; lower, and the cursor would say less than the fold did. A chain that really
+	// is shorter is the other branch: it takes something back, and then the lower tip
+	// is the truth.
 	const nodeIsBehind = newLatestBlock < lastSync.lastToBlock && eventStream.length === 0;
 
 	return {
@@ -683,7 +650,7 @@ export function generateStreamToAppend<ABI extends Abi>(
 		newLastSync: {
 			context: lastSync.context,
 			lastFromBlock: newLastFromBlock,
-			latestBlock: nodeIsBehind ? Math.max(lastSync.latestBlock, newLatestBlock) : newLatestBlock,
+			latestBlock: nodeIsBehind ? lastSync.lastToBlock : newLatestBlock,
 			lastToBlock: nodeIsBehind ? lastSync.lastToBlock : newLastToBlock,
 			unconfirmedBlocks: newUnconfirmedBlocks,
 		},

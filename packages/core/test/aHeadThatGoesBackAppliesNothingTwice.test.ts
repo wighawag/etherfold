@@ -289,12 +289,11 @@ function walk(seed: number, {logsInEvery}: {logsInEvery: number}) {
 			},
 		);
 		// as it is delivered: cut so that no call both applies a block and takes it back,
-		// each with the cursor that is true of it, so a catch-up may stop between any two
-		const rebuild = follower.latestBlock === 0;
+		// each with the cursor that is true of it, so it may stop between any two
 		for (const batch of batchStreamForDelivery(eventStream, newLastSync, int(1, 5))) {
 			followerStore.apply(batch.events);
 			follower = batch.lastSync;
-			if (!rebuild && mayStop && chance(0.2)) return;
+			if (mayStop && chance(0.2)) return;
 		}
 		follower = newLastSync;
 	};

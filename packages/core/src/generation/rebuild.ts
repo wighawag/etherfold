@@ -525,7 +525,12 @@ export class GenerationRebuild<ABI extends Abi, ProcessResultType = unknown> {
 		const chunk = await this.replay.readChunk({
 			stream: this.stream,
 			fromBlock,
-			foldedThrough: lastSync.lastToBlock,
+			// the blocks it HOLDS count, which can stand above `lastToBlock` after a range cut
+			// short: a chunk ending under one would not say whether it still stands
+			foldedThrough: lastSync.unconfirmedBlocks.reduce(
+				(highest, block) => Math.max(highest, block.number),
+				lastSync.lastToBlock,
+			),
 			maxEmissions: budget,
 		});
 		if (chunk.status !== 'chunk') {
@@ -583,38 +588,6 @@ export class GenerationRebuild<ABI extends Abi, ProcessResultType = unknown> {
 			};
 		}
 
-		// THE STREAM HAS NOT MOVED, so there is nothing above this fold to fold. Answered
-		// before the slice is replayed rather than after, and it is a CORRECTNESS guard
-		// rather than an optimisation.
-		//
-		// A resume point reaches BACK over the reorg window (`getFromBlock`), so a level
-		// fold re-reads rows it has already consumed, and the replay walk de-duplicates
-		// them by WINDOW MEMBERSHIP. That test is complete for a block still held -- and
-		// wrong for one this fold applied and then RETRACTED, which is not in the window
-		// and therefore reads as new: the dead branch is re-applied and re-retracted on
-		// every call, for ever. The state ends correct, which is why it hid; what it costs
-		// is a `revertTo` and a pair of state-moved notifications per call, on the fold
-		// that answers reads.
-		//
-		// The comparison is exact rather than approximate: a chunk carries the stream's
-		// own three numbers, and a fold that consumed one adopted them, so "the same
-		// `lastToBlock` and the same `latestBlock`" means no append has happened since --
-		// every append moves the coverage claim, including the one that carries a
-		// retraction and the one that carries no logs at all (ADR-0055).
-		if (chunk.lastToBlock === lastSync.lastToBlock && chunk.latestBlock === lastSync.latestBlock) {
-			return {
-				generation,
-				fromBlock,
-				toBlock: chunk.lastToBlock,
-				scanned: chunk.eventStream.length,
-				replayed: 0,
-				retracted: 0,
-				highWater: chunk.highWater,
-				complete: !chunk.truncated,
-				stopped: chunk.truncated ? {reason: 'budget'} : {reason: 'stream-consumed'},
-			};
-		}
-
 		// REPLAY and not feed: these rows carry their own verdicts (ADR-0042), and a
 		// rebuild has no fetch window to derive them from. The window is rebuilt by
 		// WALKING the slice, which is also what de-duplicates the part of it this fold
@@ -636,7 +609,12 @@ export class GenerationRebuild<ABI extends Abi, ProcessResultType = unknown> {
 		for (const batch of batches) {
 			await this.processor.process(batch.events, batch.lastSync);
 		}
-		if (batches.length === 0) {
+		// An EMPTY difference over a stream that has not moved writes nothing, or a level
+		// fold would write its cursor on every call. The three numbers alone do not say
+		// that it has not moved: a block replaced at the head appends a retraction and
+		// leaves them where they were, so it is the difference that is asked (ADR-0102).
+		const moved = newLastSync.lastToBlock !== lastSync.lastToBlock || newLastSync.latestBlock !== lastSync.latestBlock;
+		if (batches.length === 0 && moved) {
 			// A slice that carried nothing this fold had not already applied. The CURSOR
 			// still has to move, or the next call would read the same slice for ever --
 			// which is exactly what an empty save writes on the keeper side (ADR-0035).
