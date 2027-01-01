@@ -577,9 +577,16 @@ describe('a re-fetched block is new unless the window already holds it', () => {
 			},
 		);
 
-		// nothing was contradicted and nothing vanished: 200 came back as itself
-		expect(reorg).toBeUndefined();
-		expect(eventStream.map((e) => `${e.blockNumber}:${e.blockHash}`)).toEqual(['196:0xc196', '203:0xa203']);
+		// nothing was contradicted and nothing vanished: 200 came back as itself. But it was
+		// applied before 196 was ever seen, and a store refuses a block beneath its tip, so it
+		// is taken back and applied again above it (docs/adr/0102)
+		expect(reorg).toEqual({cause: 'absence', blockNumber: 200, blockHash: '0xa200'});
+		expect(eventStream.map((e) => `${e.removed ? 'removed' : 'applied'} ${e.blockNumber}:${e.blockHash}`)).toEqual([
+			'removed 200:0xa200',
+			'applied 196:0xc196',
+			'applied 200:0xa200',
+			'applied 203:0xa203',
+		]);
 	});
 
 	it('applies a block the window ALREADY HOLDS once, however often it is re-offered', () => {
@@ -688,8 +695,8 @@ describe('a re-fetched block is new unless the window already holds it', () => {
 	it('keeps the rebuilt window ASCENDING when a delivered block sits below a retained one', () => {
 		// The window is read in block order by the next cycle's reorg walk, so the
 		// membership rule must not leave it unordered: a block below the lowest
-		// RETAINED one can now be delivered, and it is appended after the blocks
-		// carried forward.
+		// RETAINED one can now be delivered. The one above it is taken back first
+		// (docs/adr/0102), so what is delivered ascends as well.
 		const ls = lastSync({
 			latestBlock: 205,
 			lastFromBlock: 190,
@@ -713,11 +720,13 @@ describe('a re-fetched block is new unless the window already holds it', () => {
 			},
 		);
 
-		// 195 is retained (its hash came back), so it is neither retracted nor
-		// re-delivered; 193 and the replacement at 200 are both new
+		// 195 came back as itself and still stood above 193, which was never seen, so it is
+		// taken back with 200 and applied again in its place
 		expect(eventStream.map((e) => `${e.removed ? 'removed' : 'applied'} ${e.blockNumber}:${e.blockHash}`)).toEqual([
+			'removed 195:0xa195',
 			'removed 200:0xa200',
 			'applied 193:0xc193',
+			'applied 195:0xa195',
 			'applied 200:0xb200',
 		]);
 		expect(newLastSync.unconfirmedBlocks.map((b) => b.number)).toEqual([193, 195, 200]);

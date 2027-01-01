@@ -1,3 +1,4 @@
+import {windowFloorOf} from '../internal/engine/utils.js';
 import type {Abi} from 'abitype';
 import type {LastSync} from '../types.js';
 
@@ -136,14 +137,15 @@ export function checkTxInclusion<ABI extends Abi>(
 		return verdicts;
 	}
 
-	const {lastToBlock, latestBlock} = lastSync;
+	const {lastToBlock} = lastSync;
 	// The oldest block the window is GUARANTEED to cover. Measured from the chain
 	// tip and not from the cursor, because that is the test
 	// `generateStreamToAppend` applies when it decides whether a block enters the
 	// window at all: a block is kept when `latestBlock - block.number <= finality`.
 	// Measuring from `lastToBlock` would claim coverage of blocks that were
-	// processed while the indexer was still catching up and never entered it.
-	const windowFloor = latestBlock - finality;
+	// processed while the indexer was still catching up and never entered it. And it
+	// does not come down with a tip that went back: what left the window stays out.
+	const windowFloor = windowFloorOf(lastSync, finality);
 
 	const processed = indexWindow(lastSync);
 

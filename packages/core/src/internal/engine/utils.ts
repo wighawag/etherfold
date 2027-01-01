@@ -287,36 +287,31 @@ export function batchStreamForDelivery<ABI extends Abi>(
  * it retracts. The final prune uses `newLastToBlock`, which is the carry-forward
  * rule `generateStreamToAppend` applies to a block it is keeping.
  *
- * ## Why the window is also what DE-DUPLICATES
+ * ## A REBUILD is walked, a CATCH-UP is a DIFFERENCE
  *
- * A replay has two shapes. A REBUILD hands over the whole stream against an
- * empty window. A CATCH-UP hands over the part of it above a kept state's resume
- * point, which reaches back over the finality window and therefore re-offers
- * blocks that state already applied -- and those are exactly the blocks in its
- * window. So an applied block whose hash is already there is SKIPPED rather than
- * delivered twice. That is the same job the fetch path's window-membership test
- * does (`generateStreamToAppend`), and the two are decided the same way for the
- * same reason: a held block is named by its hash, never by a height, because a
- * height names whichever branch won.
+ * A replay has two shapes. A REBUILD hands the whole stream to a fold that holds
+ * nothing, and it is delivered exactly as the live run concluded it, reverts
+ * included (ADR-0042). A CATCH-UP hands a fold that holds state the part of the
+ * stream from its resume point, which reaches back over the finality window and so
+ * re-offers history it has already been through: blocks it applied, and verdicts it
+ * already acted on.
  *
- * ## ...and why membership ALONE is not enough on the catch-up shape
+ * Walking that second shape event by event cannot be right, because nothing in the
+ * rows says which of them this fold has seen. A block applied, taken back and
+ * applied again under ONE hash (a node that left it out of one answer) reads, on
+ * the way back through, as a retraction of a block the fold holds: it reverted to
+ * below it, and everything above went with it, never to return, since those blocks
+ * were still in the window and were skipped as already applied. So the rows are
+ * walked only for what STANDS at their end, and what is delivered is the difference
+ * with what this fold holds: one retraction from the lowest block that no longer
+ * stands (or that a block it never had goes beneath), then every block it does not
+ * hold, ascending. A branch that came and went in between contributes nothing. It
+ * also makes every cut of a catch-up true on its own: no delivery batch applies a
+ * block a later one takes back (docs/adr/0102).
  *
- * Membership answers "does this fold still hold that block". It cannot answer
- * "did this fold already hold it and TAKE IT BACK", because a retracted block has
- * left the window -- so a re-offered dead branch reads as NEW. A catch-up
- * re-reading a range containing a reorg therefore re-applied the dead block at a
- * height its replacement already occupies, which the storage seam refuses at its
- * duplicate-height guard (measured: `UNIQUE constraint failed: _blocks.number`).
- * Where the store tolerated it, it applied and then took back a branch nobody
- * asked about, publishing a retraction and rotating a coherence token for it.
- *
- * The fix is local and costs nothing: a block that is APPLIED and then RETRACTED
- * within ONE walk, having not been live when the walk began, contributes NOTHING
- * to the state, so neither half is delivered. It is sound because a retraction
- * carries its ORIGINAL block and a chunk is cut on BLOCK boundaries, so the two
- * halves are never split across two chunks; and it is exact because a hash
- * applied, retracted and applied AGAIN inside one walk still delivers the last
- * application, which is the branch that survives.
+ * A held block is named by its HASH, as on the fetch path: a height names whichever
+ * branch won. One the rows do not mention is not judged by them: a chunk can end
+ * below it, and a delta carries only what was appended.
  */
 export function generateStreamFromReplay<ABI extends Abi>(
 	lastSync: LastSync<ABI>,
@@ -339,53 +334,58 @@ export function generateStreamFromReplay<ABI extends Abi>(
 
 	// Keyed by block HASH, and ORDERED by first appearance. A hash names one block;
 	// a height names whichever branch won, which is the thing under dispute here.
-	const live = new Map<string, EventBlock<ABI>>();
-	const order: string[] = [];
-	for (const unconfirmedBlock of lastSync.unconfirmedBlocks) {
-		if (!live.has(unconfirmedBlock.hash)) {
-			order.push(unconfirmedBlock.hash);
-		}
-		live.set(unconfirmedBlock.hash, unconfirmedBlock);
+	const held = new Map<string, EventBlock<ABI>>();
+	for (const block of lastSync.unconfirmedBlocks) {
+		held.set(block.hash, block);
 	}
+	const live = new Map(held);
+	const order = [...held.keys()];
+	const isRebuild = lastSync.latestBlock === 0;
 
 	const eventStream: LogEvent<ABI>[] = [];
-	const groups = groupStreamPerBlock(storedStream);
-	for (let at = 0; at < groups.length; at++) {
-		const group = groups[at];
+	for (const group of groupStreamPerBlock(storedStream)) {
 		if (group.removed) {
-			if (!live.has(group.hash)) {
+			if (!live.delete(group.hash)) {
 				// nothing to take back: this block was never applied under this cursor, so
 				// telling the processor to revert it would be an instruction about state it
-				// does not hold -- or it is the second half of a pair this walk skipped whole
+				// does not hold
 				continue;
 			}
-			live.delete(group.hash);
-			eventStream.push(...group.events);
 		} else {
 			if (live.has(group.hash)) {
-				// already applied: a catch-up replay re-offers the window it reached back over
+				// already applied: a catch-up re-offers the window it reached back over
 				continue;
 			}
-			if (group.number <= lastSync.lastToBlock && retractedLater(groups, at)) {
-				// A RE-READ of a branch this fold has already settled: at or below where it
-				// has folded through, not in its window, and retracted again before this walk
-				// ends. Delivering it would apply a block at a height its replacement already
-				// occupies -- which the storage seam refuses -- for a net effect of nothing.
-				//
-				// The `lastToBlock` half is what keeps a REBUILD faithful: a fresh cursor has
-				// folded through nothing, so nothing is a re-read and the whole stream is
-				// delivered exactly as the live run concluded it, reverts included (ADR-0042).
-				// It is only the CATCH-UP shape -- reaching back over its own reorg window --
-				// that can be re-offered a branch it has already taken back.
-				continue;
-			}
-			live.set(group.hash, {
-				hash: group.hash,
-				number: group.number,
-				events: group.events.map((event) => ({...event})),
-			});
+			live.set(
+				group.hash,
+				held.get(group.hash) ?? {
+					hash: group.hash,
+					number: group.number,
+					events: group.events.map((event) => ({...event})),
+				},
+			);
 			order.push(group.hash);
+		}
+		if (isRebuild) {
 			eventStream.push(...group.events);
+		}
+	}
+
+	if (!isRebuild) {
+		const arrived = [...live.values()].filter((block) => !held.has(block.hash)).sort((a, b) => a.number - b.number);
+		const lowestArrived = arrived.length > 0 ? arrived[0].number : Infinity;
+		const heldAscending = [...held.values()].sort((a, b) => a.number - b.number);
+		// a store only moves forward, so a block that goes BENEATH a held one needs that
+		// one taken back first, exactly as on the fetch path
+		const standing = heldAscending.findIndex((block) => !live.has(block.hash) || block.number > lowestArrived);
+		const takenBack = standing === -1 ? [] : heldAscending.slice(standing);
+		for (const block of takenBack) {
+			eventStream.push(...block.events.map((event) => ({...event, removed: true})));
+		}
+		const applied = [...arrived, ...takenBack.filter((block) => live.has(block.hash))];
+		applied.sort((a, b) => a.number - b.number);
+		for (const block of applied) {
+			eventStream.push(...block.events.map((event) => ({...event})));
 		}
 	}
 
@@ -428,28 +428,6 @@ export function generateStreamFromReplay<ABI extends Abi>(
 }
 
 /**
- * Whether this walk RETRACTS this block again before it applies it again.
- *
- * The lookahead behind the skip in `generateStreamFromReplay`: the next group
- * naming the same hash decides it, because a stream records the verdicts in the
- * order the fold reached them. A retraction means the pair is internal to this
- * walk and delivers nothing; another APPLICATION cannot come first (the hash is
- * live between the two); and no further mention at all means this application
- * survives and must be delivered.
- */
-function retractedLater<ABI extends Abi>(
-	groups: readonly (BlockOfEvents<ABI> & {removed: boolean})[],
-	from: number,
-): boolean {
-	const hash = groups[from].hash;
-	for (let at = from + 1; at < groups.length; at++) {
-		if (groups[at].hash !== hash) continue;
-		return groups[at].removed;
-	}
-	return false;
-}
-
-/**
  * The identity of a block in the unconfirmed window: its HEIGHT and its HASH.
  *
  * Both halves, because neither alone answers "have we already applied this". A
@@ -482,8 +460,10 @@ function windowKeyOf(number: number, hash: string): string {
  * above it. Silent, permanent loss (`docs/adr/0051`).
  *
  * Membership is SOUND because of an invariant `getFromBlock` maintains: a
- * re-fetch never starts below `latestBlock - finality`, and a block that carried
- * events inside that window entered `unconfirmedBlocks` when it was applied. So
+ * re-fetch never starts below `windowFloorOf` (`latestBlock - finality`, and never
+ * below where the last read started, for a tip that went back), and a block that
+ * carried events inside that window entered `unconfirmedBlocks` when it was
+ * applied. So
  * every incoming block we have already applied is still in the window -- unless
  * it was RETRACTED, which is why the test reads the window that SURVIVED the
  * retraction rather than the one we arrived with. "The window holds it" is
@@ -563,6 +543,34 @@ export function generateStreamToAppend<ABI extends Abi>(
 		reorgedBlockIndex = i + 1;
 	}
 
+	// A BLOCK THE WINDOW NEVER HELD, ARRIVING BENEATH ONE IT DOES.
+	//
+	// The walk above judges a held block by what came back at its OWN height, so it
+	// has nothing to say about one above the range: a reorg to a SHORTER chain whose
+	// first block of ours sits where the old branch had none leaves the held blocks
+	// above the new tip uncontradicted. But they stood on the branch this block
+	// replaces, and a store only moves forward, so it refuses the new block under
+	// them. They are taken back first, and re-applied if the range still carries them:
+	// that second half is a node that once left the lower block out of its answer, the
+	// same refusal for good otherwise (docs/adr/0102).
+	const heldBefore = lastUnconfirmedBlocks.slice(0, reorgedBlockIndex);
+	const heldKeys = new Set(heldBefore.map((block) => windowKeyOf(block.number, block.hash)));
+	let arrivedBeneath: BlockOfEvents<ABI> | undefined;
+	const firstNew = logEventsGroupedPerBlock.find((block) => !heldKeys.has(windowKeyOf(block.number, block.hash)));
+	if (firstNew) {
+		const standing = heldBefore.findIndex((block) => block.number > firstNew.number);
+		if (standing !== -1) {
+			const held = lastUnconfirmedBlocks[standing];
+			reorgBlock = held;
+			// above the range its branch is gone, which is proof. Inside it the block came
+			// back as itself, so what is wrong is an EARLIER answer, and that is counted
+			// with the other answers that were short.
+			reorgCause ??= held.number > newLastToBlock ? 'contradiction' : 'absence';
+			reorgedBlockIndex = standing;
+			arrivedBeneath = firstNew;
+		}
+	}
+
 	if (reorgBlock && reorgCause) {
 		const detail = {
 			cause: reorgCause,
@@ -571,7 +579,13 @@ export function generateStreamToAppend<ABI extends Abi>(
 			fromBlock: newLastFromBlock,
 			toBlock: newLastToBlock,
 		};
-		if (reorgCause === 'absence') {
+		if (arrivedBeneath) {
+			namedLogger.info(
+				`block ${reorgBlock.number} (${reorgBlock.hash}) is taken back: block ${arrivedBeneath.number} ` +
+					`(${arrivedBeneath.hash}), which was never seen, arrived beneath it in [${newLastFromBlock}, ${newLastToBlock}]`,
+				detail,
+			);
+		} else if (reorgCause === 'absence') {
 			namedLogger.error(
 				`reorg concluded from ABSENCE: block ${reorgBlock.number} (${reorgBlock.hash}) carries no logs in the re-fetched range [${newLastFromBlock}, ${newLastToBlock}]. State will be reverted. If this is frequent, suspect a truncated log fetch or a wrong filter rather than chain reorgs.`,
 				detail,
@@ -649,13 +663,22 @@ export function generateStreamToAppend<ABI extends Abi>(
 	// block at the same height.
 	newUnconfirmedBlocks.sort((a, b) => a.number - b.number);
 
+	// A NODE THAT IS BEHIND, which is a tip below what this fold is through and an
+	// answer that contradicts nothing it holds. The fold is still through the block it
+	// was through, so the cursor says that and not how far this node happens to see:
+	// `lastToBlock` lowered would report blocks the state holds as not reached yet
+	// (`checkTxInclusion`), and `latestBlock` lowered alone, or kept alone, would make
+	// a level fold read as one with work left. A chain that really is shorter is the
+	// other branch: it takes something back, and then the lower tip is the truth.
+	const nodeIsBehind = newLatestBlock < lastSync.lastToBlock && eventStream.length === 0;
+
 	return {
 		eventStream,
 		newLastSync: {
 			context: lastSync.context,
 			lastFromBlock: newLastFromBlock,
-			latestBlock: newLatestBlock,
-			lastToBlock: newLastToBlock,
+			latestBlock: nodeIsBehind ? Math.max(lastSync.latestBlock, newLatestBlock) : newLatestBlock,
+			lastToBlock: nodeIsBehind ? lastSync.lastToBlock : newLastToBlock,
 			unconfirmedBlocks: newUnconfirmedBlocks,
 		},
 		reorg:
@@ -800,6 +823,17 @@ export function cursorSyncedThrough<ABI extends Abi>(lastSync: LastSync<ABI>, bl
  *   deliberately pulls the read start BACKWARDS by `finality`, which is what
  *   makes a reorg detectable at all.
  *
+ * ## A read never starts below where the last one did
+ *
+ * `latestBlock` can go DOWN (a node behind a shared address that lags, a reorg to
+ * a shorter chain), and the second term must not follow it: the blocks that left
+ * the window under the higher tip are still applied, so reading them again
+ * delivers them twice and the store refuses the write for good. So that term is
+ * `windowFloorOf`, which is floored at `lastFromBlock`. It stays UNDER
+ * `lastToBlock + 1` all the same, because a cursor narrowed to a lower block
+ * (`cursorSyncedThrough`) keeps the `lastFromBlock` of the read it was cut out
+ * of, and the blocks above the cut have to be read.
+ *
  * ## The FLOOR is `defaultFromBlock`, and it used to be `0`
  *
  * A floor of zero meant that a fold sitting within `finality` blocks of the
@@ -849,7 +883,26 @@ export function getFromBlock<ABI extends Abi>(
 ): number {
 	return lastSync.latestBlock === 0
 		? defaultFromBlock
-		: Math.max(Math.min(lastSync.lastToBlock + 1, lastSync.latestBlock - finality), defaultFromBlock);
+		: Math.max(Math.min(lastSync.lastToBlock + 1, windowFloorOf(lastSync, finality)), defaultFromBlock);
+}
+
+/**
+ * THE LOWEST BLOCK THE UNCONFIRMED WINDOW STILL ANSWERS FOR: every block at or
+ * above it that this fold applied is in `unconfirmedBlocks`, and one below it may
+ * have left.
+ *
+ * `latestBlock - finality`, and never below where the last read started. The
+ * second half is for a tip that went BACK, which is ordinary: a public address is
+ * a balancer over several nodes, and the next answer may be a node that is a
+ * block behind, or the chain reorged to a shorter branch. The blocks pruned under
+ * the higher tip do not return to the window when the tip comes down, so measured
+ * from the lower tip alone the floor would name blocks the window no longer
+ * holds, and a re-read of one of them is indistinguishable from a new block.
+ * `lastFromBlock` is the floor the last read was made at, under the tip that
+ * pruned them, so it is the one number that remembers.
+ */
+export function windowFloorOf(lastSync: {latestBlock: number; lastFromBlock: number}, finality: number): number {
+	return Math.max(lastSync.latestBlock - finality, lastSync.lastFromBlock);
 }
 
 /**
