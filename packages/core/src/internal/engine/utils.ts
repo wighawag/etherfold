@@ -343,10 +343,16 @@ export function generateStreamFromReplay<ABI extends Abi>(
 		held.set(block.hash, block);
 	}
 	const live = new Map(held);
+	const atHeight = new Map(lastSync.unconfirmedBlocks.map((block) => [block.number, block.hash]));
 	for (const group of groupStreamPerBlock(storedStream)) {
 		if (group.removed) {
 			live.delete(group.hash);
 		} else if (!live.has(group.hash)) {
+			// one block per height: what stood at this one is gone, whether or not its
+			// retraction is among these rows
+			const replaced = atHeight.get(group.number);
+			if (replaced !== undefined) live.delete(replaced);
+			atHeight.set(group.number, group.hash);
 			live.set(
 				group.hash,
 				held.get(group.hash) ?? {
