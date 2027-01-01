@@ -290,9 +290,20 @@ export function storedEmissionReplaySource<ABI extends Abi>(db: RemoteSQL, index
 			const budgetCut = probe.length > maxEmissions ? (probe[maxEmissions] as number) - 1 : coverage.lastToBlock;
 			const lastToBlock = Math.min(coverage.lastToBlock, Math.max(budgetCut, floor));
 
+			const truncated = lastToBlock < coverage.lastToBlock;
+
 			return {
 				status: 'chunk',
-				eventStream: await readRange<ABI>(db, {indexer, stream, fromBlock, toBlock: lastToBlock}),
+				// NO UPPER BOUND where the budget did not cut it, because rows can stand above the
+				// claim: a chain that got shorter takes the claim down and leaves the retractions
+				// of what stood higher at their own blocks. A fold holding one of those has to
+				// read that it is gone (ADR-0102).
+				eventStream: await readRange<ABI>(db, {
+					indexer,
+					stream,
+					fromBlock,
+					toBlock: truncated ? lastToBlock : Number.MAX_SAFE_INTEGER,
+				}),
 				lastFromBlock: fromBlock,
 				// on the un-truncated path this is the STREAM's own claim, which reaches past
 				// its last log: a range that carried none moved the cursor without adding a row
@@ -300,7 +311,7 @@ export function storedEmissionReplaySource<ABI extends Abi>(db: RemoteSQL, index
 				lastToBlock,
 				latestBlock: coverage.latestBlock,
 				// what a scheduler acts on: is there more of the stream above this chunk
-				truncated: lastToBlock < coverage.lastToBlock,
+				truncated,
 				highWater,
 			};
 		},

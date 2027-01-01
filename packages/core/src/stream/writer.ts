@@ -127,12 +127,29 @@ export type StreamCursorSource = {
 	readStreamCursor(query: {stream: string; finality: number}): Promise<StreamCursorRead | undefined>;
 };
 
+/**
+ * Where a stream stood: its numbers, and the blocks its window held. The numbers
+ * alone do not say it, since a block replaced at the head leaves them as they were.
+ */
+export type StreamPosition = {
+	readonly lastToBlock: number;
+	readonly latestBlock: number;
+	readonly lastFromBlock: number;
+	readonly unconfirmedBlocks: readonly {readonly number: number; readonly hash: string}[];
+};
+
 /** WHAT ONE APPEND DID, offered to a fold that may or may not be level with it. */
 export type StreamDelta<ABI extends Abi> = {
 	/** WHICH stream, as `streamDigestOf` renders it. */
 	readonly stream: string;
 	/** What the fetch concluded, in order: applications and retractions together, verdicts included. */
 	readonly eventStream: LogEvent<ABI>[];
+	/**
+	 * Where the stream stood BEFORE this batch. The batch says what changed from
+	 * there and nothing about what was there, so it is a fold's only if the fold
+	 * stands at that same place.
+	 */
+	readonly from: StreamPosition;
 	/** The stream's position once this batch is in. */
 	readonly lastSync: LastSync<ABI>;
 };
@@ -269,7 +286,12 @@ export class StreamWriter<ABI extends Abi> implements LogIngestion {
 
 		// AFTER the append, and only ever an OFFER: what was written is already
 		// decided, so a fold that is behind simply declines and its rebuild carries it.
-		await this.deliver?.({stream: this.streamDigest, eventStream, lastSync: newLastSync});
+		await this.deliver?.({
+			stream: this.streamDigest,
+			eventStream,
+			from: lastSync,
+			lastSync: newLastSync,
+		});
 
 		return {
 			applied: eventStream.filter((event) => !event.removed).length,
